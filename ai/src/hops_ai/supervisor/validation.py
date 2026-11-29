@@ -80,6 +80,9 @@ def unanswered_user_messages(state: "SupervisorState") -> list:
 
 def confirmed_courtesy(state: "SupervisorState") -> Literal["GREETING", "THANKS"] | None:
     """아직 분석하지 않은 사용자 메시지가 모두 확인된 인사·감사 표현이면 그 종류."""
+    # 이미지도 문의 내용이다. 추출할 문제를 찾지 못했어도 인사/감사로 덮지 않고 되묻는다.
+    if any(message.imageAttachments for message in state["input"].messages):
+        return None
     kinds = [courtesy_kind(message.content) for message in unanswered_user_messages(state)]
     if not kinds or None in kinds:
         return None
@@ -175,6 +178,10 @@ def validate_request(request: AiRunRequest) -> None:
         # 다른 목적은 allowedDocumentScopes가 읽기 범위다.
         raise InputRejected("직원 상담이 아닌 실행에 내부 판단 범위를 둘 수 없다")
     for message in request.messages:
+        if message.reportedSystemId is not None and message.reportedSystemId not in set(
+            request.accessContext.systemIds
+        ):
+            raise InputRejected("선택한 보고 시스템이 접근 범위에 없습니다")
         if len(message.problemIds) != len(set(message.problemIds)):
             raise InputRejected("메시지의 문제 참조가 중복됐다")
         if not set(message.problemIds) <= problems:

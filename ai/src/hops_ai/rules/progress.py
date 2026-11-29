@@ -6,7 +6,7 @@
 
 from typing import Literal, TypedDict
 
-from hops_ai.contracts.roles import KnowledgeResult
+from hops_ai.contracts.roles import InquiryResult, KnowledgeResult
 from hops_ai.contracts.state import SupervisorState
 from hops_ai.contracts.types import QUESTION_LIMIT
 from hops_ai.contracts.wire import AiRunRequest, KnowledgeEvidence
@@ -123,7 +123,9 @@ def get_problem_progress(state: "SupervisorState") -> list[ProblemProgress]:
         미확인 항목 수와 값이 있는 상세 필드 이름만 전달하며 내부 지식 원문은 싣지 않는다.
 
     시스템 미확인 대기는 서버가 이미 전달한 WAITING_SYSTEM이거나 질문 한도를
-    소진했고 보고 시스템을 확인하지 못한 경우다. 원인 같은 unknowns가 남았다는
+    소진했고 보고 시스템을 확인하지 못한 경우다. 이미 시스템을 물은 후 이번 추출에서도
+    시스템을 확인하지 못했고 새 질문도 만들 수 없다면 시스템 선택을 기다린다.
+    원인 같은 unknowns가 남았다는
     이유만으로 조사 티켓을 막지 않는다. 기존 업무의 NOT_CREATED는 완료 근거가 아니다.
     """
     request = state["input"]
@@ -134,6 +136,12 @@ def get_problem_progress(state: "SupervisorState") -> list[ProblemProgress]:
         raise OutputRejected("실행 대상 문제가 현재 State에 없다")
 
     questions = {question.problemRef for question in state["questions"].values()}
+    analyzed = {
+        problem.problemRef
+        for result in state["roleResults"].values()
+        if isinstance(result, InquiryResult)
+        for problem in result.problems
+    }
     work_items = {item.problemId: item for item in request.existingWorkItems}
     progress: list[ProblemProgress] = []
     for ref, problem in state["problems"].items():
@@ -170,7 +178,14 @@ def get_problem_progress(state: "SupervisorState") -> list[ProblemProgress]:
             # 서버가 제공한 기존 상태를 안내할 수 있을 뿐 새 해결·배정을 확정하지 않는다.
             outcome = "EXISTING_STATE"
         elif problem.reportedSystemCandidateId is None and (
-            question_count >= QUESTION_LIMIT or original_state == "WAITING_SYSTEM"
+            question_count >= QUESTION_LIMIT
+            or original_state == "WAITING_SYSTEM"
+            or (
+                artifacts_decide
+                and original is not None
+                and "system" in original.askedFields
+                and ref in analyzed
+            )
         ):
             outcome = "WAITING_SYSTEM"
 

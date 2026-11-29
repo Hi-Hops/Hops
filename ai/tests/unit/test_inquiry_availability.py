@@ -196,6 +196,70 @@ def test_inquiry_is_not_hidden_in_a_run_where_it_has_not_run_yet() -> None:
     assert AgentRole.INQUIRY in roles_for(state)
 
 
+@pytest.mark.parametrize("analyzed", [False, True])
+def test_unanswered_system_question_waits_only_after_analyzing_the_followup(analyzed):
+    """관찰 확인만 받은 후속 실행은 이미 물은 시스템을 반복 추출하지 않는다."""
+    fields = make_request(outcome=None, question_count=1).model_dump(mode="json")
+    fields["problems"][0].update(
+        intent="UNKNOWN",
+        processingType="REVIEW_REQUIRED",
+        reportedSystemId=None,
+        state="WAITING_USER",
+        askedFields=["system", "taskOrScreen"],
+    )
+    state = running_state(AiRunRequest.model_validate(fields))
+    if analyzed:
+        state = with_inquiry_run(state)
+
+    [item] = get_problem_progress(state)
+    assert item["outcome"] == ("WAITING_SYSTEM" if analyzed else None)
+    assert (AgentRole.INQUIRY in roles_for(state)) is not analyzed
+
+
+def test_unanswered_system_does_not_discard_a_new_question():
+    fields = make_request(outcome=None, question_count=1).model_dump(mode="json")
+    fields["problems"][0].update(
+        reportedSystemId=None, state="WAITING_USER", askedFields=["system"]
+    )
+    state = running_state(AiRunRequest.model_validate(fields))
+    state = with_inquiry_run(state, questions=[fields["problems"][0]["id"]])
+
+    assert get_problem_progress(state)[0]["outcome"] == "ASK_USER"
+
+
+async def test_confirmation_without_field_answers_finishes_in_system_wait():
+    from tests.supervisor_fixtures import PROBLEM
+    from tests.unit.test_composite_inquiry import _extracted
+
+    fields = make_request(outcome=None, question_count=1).model_dump(mode="json")
+    fields["messages"][0]["content"] = "이미지에 보이는 내용이 맞습니다."
+    fields["problems"][0].update(
+        intent="UNKNOWN",
+        processingType="REVIEW_REQUIRED",
+        reportedSystemId=None,
+        state="WAITING_USER",
+        askedFields=["system", "taskOrScreen"],
+    )
+    request = AiRunRequest.model_validate(fields)
+    extracted = _extracted("이미지 관찰 확인", "UNKNOWN", None).model_copy(
+        update={"problemRef": PROBLEM}
+    )
+    llm = FakeLLMClient(
+        decision("CALL_ROLE", AgentRole.INQUIRY),
+        InquiryExtraction(problems=[extracted]),
+        decision("FINISH"),
+    )
+    supervisor = Supervisor(runtime_registry(FixtureKnowledgeSource()), restrict_roles=True)
+
+    result = await supervisor.analyze(request, services_for(request, llm))
+
+    assert result.status == "SUCCEEDED", result.error
+    assert "시스템을 선택" in result.answer
+    assert result.questions == [] and result.ticketProposals == []
+    after_extraction = json.loads(llm.requests[-1].messages[-1].content)
+    assert after_extraction["allowedRoles"] == []
+
+
 @pytest.mark.parametrize("missing", [False, True])
 def test_analyzed_investigation_only_keeps_inquiry_when_required_information_is_missing(missing):
     details = make_details().model_copy(

@@ -182,7 +182,11 @@ async def test_model_input_lists_each_systems_features() -> None:
 
 
 def test_prompt_asks_for_keywords_from_the_message_and_features_from_the_confirmed_system() -> None:
-    assert "keywords" in SYSTEM_PROMPT and "사용자 메시지에 실제로 있는 단어" in SYSTEM_PROMPT
+    assert (
+        "keywords" in SYSTEM_PROMPT
+        and "사용자 메시지 또는 해당 문제" in SYSTEM_PROMPT
+        and "imageObservations" in SYSTEM_PROMPT
+    )
     assert "featureCandidates" in SYSTEM_PROMPT and "빈 목록" in SYSTEM_PROMPT
 
 

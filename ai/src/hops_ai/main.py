@@ -14,6 +14,8 @@ from hops_ai.harness.budget import Clock
 from hops_ai.harness.errors import ComponentNotReady
 from hops_ai.persistence.index_jobs import IndexJobStore
 from hops_ai.persistence.run_ledger import RunLedger
+from hops_ai.services.attachments import SpringImageReader
+from hops_ai.services.image_guard import LocalImageGuard
 from hops_ai.services.indexing.clients import OpenAIEmbeddings, SpringCaseSource
 from hops_ai.services.indexing.jobs import IndexJobService
 from hops_ai.services.indexing.stores import GraphStore, VectorStore
@@ -63,7 +65,12 @@ def create_app(
                 capture_content=resolved.langfuse_capture_content,
             )
         pipeline = SupervisorPipeline(
-            OpenAIClient(key, resolved.supervisor_model, role_models=resolved.role_models),
+            OpenAIClient(
+                key,
+                resolved.supervisor_model,
+                role_models=resolved.role_models,
+                image_models=resolved.image_models,
+            ),
             knowledge_source=knowledge_source_for(resolved),
             relation_source=relation_source_for(resolved),
             tracing=tracing,
@@ -72,6 +79,8 @@ def create_app(
             guide_excerpt=resolved.guide_excerpt,
             generate_questions=resolved.generate_questions,
             fast_intake_questions=resolved.fast_intake_questions,
+            image_reader=SpringImageReader(resolved) if resolved.image_inputs_enabled else None,
+            image_guard=LocalImageGuard() if resolved.image_inputs_enabled else None,
         )
     resolved_ledger = ledger
     if resolved.internal_api_enabled and resolved_ledger is None:

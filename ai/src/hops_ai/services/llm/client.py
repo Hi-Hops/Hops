@@ -6,16 +6,25 @@
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
 
 @dataclass(frozen=True)
+class LLMImage:
+    media_type: Literal["image/png", "image/jpeg"]
+    data: bytes = field(repr=False)
+    # 외부 DTO로 받지 않는다. 전송 전 서버 가드레일을 마친 실행 자원만 표시한다.
+    privacy_guarded: bool = field(default=False, repr=False)
+
+
+@dataclass(frozen=True)
 class LLMMessage:
     role: Literal["system", "user", "assistant"]
     content: str
+    images: tuple[LLMImage, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True)
@@ -28,6 +37,8 @@ class LLMRequest[T: BaseModel]:
     # 지정하면 구현체가 모델 출력 형식을 response_model의 기본 스키마 대신 이 스키마로 제한한다.
     # 응답 해석과 검증은 그대로 response_model로 한다(예: 이번 호출에서 선택 가능한 값만 열거).
     response_schema: dict[str, Any] | None = None
+    # 서버 실행 문맥에서만 설정한다. 이미지 유래 후속 텍스트에도 공급자 저장/본문 추적을 끈다.
+    sensitive: bool = field(default=False, repr=False)
 
 
 @dataclass(frozen=True)

@@ -20,6 +20,7 @@ from hops_ai.contracts.roles import ProblemAnalysis
 from hops_ai.contracts.state import SupervisorState
 from hops_ai.contracts.wire import AiRunRequest, ProblemProposal
 from hops_ai.harness.errors import OutputRejected
+from hops_ai.rules.progress import get_problem_message_ids
 
 # 문제 하나의 키워드 상한. 관계 조회 API 상한은 20개다.
 MAX_KEYWORDS = 5
@@ -124,15 +125,25 @@ def validate_analysis(
         OutputRejected: 개수·길이·중복 위반, 사용자 메시지에 없는 키워드, 허용되지 않은 기능 후보.
     """
     texts = user_texts(state["input"])
-    keys = [keyword.casefold() for keyword in analysis.keywords]
+    all_keywords = [*analysis.keywords, *[item.keyword for item in analysis.imageKeywords]]
+    keys = [keyword.casefold() for keyword in all_keywords]
     if (
-        len(analysis.keywords) > MAX_KEYWORDS
+        len(all_keywords) > MAX_KEYWORDS
         or len(keys) != len(set(keys))
-        or any(clean_keyword(keyword) != keyword for keyword in analysis.keywords)
+        or any(clean_keyword(keyword) != keyword for keyword in all_keywords)
     ):
         raise OutputRejected("분석의 키워드가 개수·길이·중복 규칙을 어겼다")
     if any(not is_grounded(keyword, texts) for keyword in analysis.keywords):
         raise OutputRejected("분석의 키워드가 사용자 메시지에 없다")
+    for item in analysis.imageKeywords:
+        observation = state["imageObservations"].get(item.observationRef)
+        if (
+            observation is None
+            or observation.problemRef != analysis.problemRef
+            or not is_grounded(item.keyword, [_squash(observation.text)])
+        ):
+            raise OutputRejected("이미지 검색어의 문제·관찰 출처·문구가 올바르지 않습니다")
+    validate_image_fields(state, analysis)
     candidates = analysis.featureCandidates
     allowed = allowed_feature_ids(state["input"], proposal.reportedSystemCandidateId)
     if len(candidates) > feature_candidate_limit(len(allowed)) or len(candidates) != len(
@@ -141,3 +152,63 @@ def validate_analysis(
         raise OutputRejected("분석의 기능 후보가 개수·중복 규칙을 어겼다")
     if not set(candidates) <= allowed:
         raise OutputRejected("분석의 기능 후보가 허용된 시스템의 기능이 아니다")
+
+
+def validate_image_fields(state: SupervisorState, analysis: ProblemAnalysis) -> None:
+    sources = {
+        image.attachmentId: (message, image)
+        for message in state["input"].messages
+        for image in message.imageAttachments
+    }
+    seen = set()
+    for hint in analysis.imageFields:
+        source = sources.get(hint.attachmentId)
+        if (
+            source is None
+            or source[0].sender != "USER"
+            or (hint.messageId, hint.messageRevision) != (source[0].id, source[0].revision)
+        ):
+            raise OutputRejected("이미지 판독 항목의 현재 출처가 다릅니다")
+        image = source[1]
+        if (image.analysisProblemIds and analysis.problemRef not in image.analysisProblemIds) or (
+            not image.analysisProblemIds
+            and hint.messageId not in get_problem_message_ids(state, analysis.problemRef)
+        ):
+            raise OutputRejected("이미지 판독 항목이 문제의 허용 범위를 벗어났습니다")
+        key = (hint.attachmentId, hint.field)
+        if key in seen:
+            raise OutputRejected("이미지 판독 항목이 중복됐습니다")
+        seen.add(key)
+        if hint.text is None:
+            continue
+        if any(
+            item.problemId == analysis.problemRef
+            and item.attachmentId == hint.attachmentId
+            and item.messageId == hint.messageId
+            and item.messageRevision == hint.messageRevision
+            and item.text == hint.text
+            and item.state in ("INCORRECT", "UNKNOWN")
+            for item in state["input"].imageObservationContext
+        ):
+            raise OutputRejected(
+                "부정하거나 보류한 이미지 관찰을 판독 항목으로 재사용할 수 없습니다"
+            )
+        current = any(
+            item.problemRef == analysis.problemRef
+            and item.attachmentId == hint.attachmentId
+            and item.messageId == hint.messageId
+            and item.messageRevision == hint.messageRevision
+            and item.text == hint.text
+            for item in state["imageObservations"].values()
+        )
+        stored = any(
+            item.problemId == analysis.problemRef
+            and item.attachmentId == hint.attachmentId
+            and item.messageId == hint.messageId
+            and item.messageRevision == hint.messageRevision
+            and item.text == hint.text
+            and item.state in ("UNCONFIRMED", "CONFIRMED")
+            for item in state["input"].imageObservationContext
+        )
+        if not current and not stored:
+            raise OutputRejected("이미지 판독 항목이 유효한 관찰을 참조하지 않습니다")

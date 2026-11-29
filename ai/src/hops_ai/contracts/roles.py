@@ -9,6 +9,7 @@ from hops_ai.contracts.wire import (
     AccessScope,
     CaseProposal,
     GuideProposal,
+    ImageObservationProposal,
     KnowledgeEvidence,
     ProblemProposal,
     ProblemRef,
@@ -58,17 +59,42 @@ class SearchResult(ContractModel):
         return self
 
 
+class ImageKeyword(ContractModel):
+    keyword: WireText
+    observationRef: WireText
+
+
+type ImageDetailField = Literal["taskOrScreen", "actualBehavior"]
+
+
+class ImageFieldHint(ContractModel):
+    """질문 계획에만 쓰는 판독 정보. text=null은 읽기 어려운 문구이며 확인 사실이 아니다."""
+
+    field: ImageDetailField
+    attachmentId: WireUuid
+    messageId: WireUuid
+    messageRevision: Version
+    text: Annotated[WireText, Field(max_length=400)] | None
+
+
 class ProblemAnalysis(ContractModel):
-    """문제 하나의 검색 힌트. 사실이 아니며 사용자 응답·질문·티켓에 쓰지 않는다.
+    """문제 하나의 검색·질문 계획 힌트. 확인 사실이나 업무 데이터가 아니다.
 
     keywords: 검색에 쓸 핵심어. 사용자 메시지에 실제로 있는 구절이다.
     featureCandidates: 관련 기능 ID. 문제의 시스템이 확정됐을 때 그 시스템의 기능만이다.
     개수·길이·출처 규칙은 rules.analysis가 에이전트 정리와 병합 검증에 함께 쓴다.
+    imageFields: 화면에서 읽은 항목과 읽기 어려운 문구. 질문 중복을 줄이는 데만 쓴다.
     """
 
     problemRef: ProblemRef
     keywords: list[WireText]
     featureCandidates: list[WireUuid]
+    imageKeywords: list[ImageKeyword] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    imageFields: list[ImageFieldHint] = Field(
+        default_factory=list, max_length=30, exclude_if=lambda value: not value
+    )
 
 
 class InquiryResult(ContractModel):
@@ -78,6 +104,9 @@ class InquiryResult(ContractModel):
     problems: list[ProblemProposal]
     questions: list[QuestionProposal]
     analysis: list[ProblemAnalysis] = Field(default_factory=list)
+    imageObservations: list[ImageObservationProposal] = Field(
+        default_factory=list, max_length=15, exclude_if=lambda value: not value
+    )
     # 질문 행동에서 문장을 누가 썼는지. 평가가 모델 문장과 대체 문구를 구분하려고 남기는 기록이며
     # 병합과 최종 결과에는 쓰지 않는다. 질문 행동이 아니면 비어 있다.
     questionSource: Literal["FIXED", "MODEL", "FIXED_FALLBACK"] | None = None

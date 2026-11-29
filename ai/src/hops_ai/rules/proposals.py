@@ -13,6 +13,8 @@ from hops_ai.contracts.wire import (
     TicketProposal,
 )
 from hops_ai.harness.errors import OutputRejected
+from hops_ai.rules.image_evidence import validate_image_statement
+from hops_ai.rules.image_publication import publication_problem, requires_image_publication
 from hops_ai.rules.intent_policy import is_guide_type
 from hops_ai.rules.progress import (
     get_problem_knowledge,
@@ -46,11 +48,14 @@ def validate_statements(
     """
     message_ids = get_problem_message_ids(state, problem_ref)
     for item in statements:
+        validate_image_statement(state, item, problem_ref)
         if len(item.sourceMessageIds) != len(set(item.sourceMessageIds)) or len(
             item.knowledgeEvidenceIds
         ) != len(set(item.knowledgeEvidenceIds)):
             raise OutputRejected("문장 출처 ID가 중복됐다")
-        if confirmed and not (item.sourceMessageIds or item.knowledgeEvidenceIds):
+        if confirmed and not (
+            item.sourceMessageIds or item.knowledgeEvidenceIds or item.sourceImageObservationIds
+        ):
             raise OutputRejected("확인 사실에는 실제 출처가 필요하다")
         if (
             not set(item.sourceMessageIds) <= message_ids
@@ -150,6 +155,17 @@ def validate_ticket(state: SupervisorState, proposal: TicketProposal) -> None:
     if proposal.responsibleSystemCandidateId not in systems:
         raise OutputRejected("책임 시스템이 지원 시스템 목록에 없다")
     snapshot = proposal.standardRequestSnapshot
+    if requires_image_publication(state["input"]):
+        public = publication_problem(state, problem)
+        if (
+            snapshot.summary != public.summary
+            or proposal.title != public.summary[:200]
+            or snapshot.confirmedFacts != public.facts
+            or snapshot.assumptions != public.assumptions
+            or snapshot.unknowns != public.unknowns
+            or snapshot.details != public.details
+        ):
+            raise OutputRejected("이미지 공동 추출의 비공개 내용을 업무에 공개할 수 없습니다")
     if len(snapshot.knowledge) > 5:
         raise OutputRejected("표준 요청의 지식 근거는 최대 5건이다")
     if snapshot.responsibleSystemCandidateId != proposal.responsibleSystemCandidateId:

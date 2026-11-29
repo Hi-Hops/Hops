@@ -69,7 +69,7 @@ async def test_fast_intake_asks_required_fields_without_search_or_selection_call
     )
     assert result.status == "SUCCEEDED" and len(result.questions) == 1
     assert result.guide is None and not result.ticketProposals
-    assert prompt_versions(llm) == ["inquiry-extraction-v11"]
+    assert prompt_versions(llm) == ["inquiry-extraction-v14"]
 
 
 async def test_fast_intake_preserves_how_to_search_instead_of_forcing_questions() -> None:
@@ -81,7 +81,7 @@ async def test_fast_intake_preserves_how_to_search_instead_of_forcing_questions(
         request, services_for(request, llm)
     )
     assert result.status == "SUCCEEDED" and result.guide is not None and not result.questions
-    assert "knowledge.assessment.v6" in prompt_versions(llm)
+    assert "knowledge.assessment.v7" in prompt_versions(llm)
 
 
 # --- 선택지가 하나이면 모델을 부르지 않는다 ---
@@ -96,7 +96,7 @@ async def test_an_answerable_how_to_ends_with_the_guide_and_no_selection_call() 
 
     assert result.status == "SUCCEEDED"
     assert result.guide is not None and result.questions == [] and result.ticketProposals == []
-    assert prompt_versions(llm) == ["inquiry-extraction-v11", "knowledge.assessment.v6"]
+    assert prompt_versions(llm) == ["inquiry-extraction-v14", "knowledge.assessment.v7"]
 
 
 async def test_reported_system_correction_searches_before_asking_in_the_new_scope() -> None:
@@ -156,7 +156,7 @@ async def test_reported_system_correction_searches_before_asking_in_the_new_scop
     assert (proposal.problemRef, proposal.reportedSystemCandidateId) == (PROBLEM, OTHER_SYSTEM)
     assert result.questions[0].problemRef == PROBLEM
     assert "전자결재" not in result.questions[0].text
-    assert prompt_versions(llm) == ["inquiry-extraction-v11"]
+    assert prompt_versions(llm) == ["inquiry-extraction-v14"]
 
 
 async def test_a_partial_verdict_with_something_to_ask_ends_in_the_question_not_the_guide() -> None:
@@ -238,9 +238,9 @@ async def test_the_model_picks_between_the_legal_actions_at_each_fork() -> None:
 
     assert result.guide is not None and result.questions == []
     assert prompt_versions(llm) == [
-        "inquiry-extraction-v11",
+        "inquiry-extraction-v14",
         "supervisor.selection.v1",
-        "knowledge.assessment.v6",
+        "knowledge.assessment.v7",
         "supervisor.selection.v1",
     ]
     schema = llm.requests[1].response_schema["properties"]["decisions"]["properties"]
@@ -265,7 +265,7 @@ async def test_the_model_can_ask_before_searching() -> None:
     )
 
     assert len(result.questions) == 1 and result.guide is None
-    assert prompt_versions(llm) == ["inquiry-extraction-v11", "supervisor.selection.v1"]
+    assert prompt_versions(llm) == ["inquiry-extraction-v14", "supervisor.selection.v1"]
 
 
 @pytest.mark.parametrize(
@@ -292,7 +292,7 @@ async def test_a_selection_the_budget_cannot_afford_uses_the_safe_default_withou
     result, llm = await run(request, InquiryExtraction(problems=[extracted()]))
 
     assert result.status == "SUCCEEDED", "선택이 예산 초과로 실행을 실패시키지 않는다"
-    assert prompt_versions(llm) == ["inquiry-extraction-v11"]
+    assert prompt_versions(llm) == ["inquiry-extraction-v14"]
     assert len(result.questions) == 1, "검색도 평가도 못 했지만 물을 수 있는 정보로 끝난다"
 
 
@@ -317,9 +317,9 @@ async def test_a_ready_access_request_can_go_straight_to_the_ticket() -> None:
 
     assert len(result.ticketProposals) == 1 and result.guide is None and result.questions == []
     assert prompt_versions(llm) == [
-        "inquiry-extraction-v11",
+        "inquiry-extraction-v14",
         "supervisor.selection.v1",
-        "ticket.proposal.v2",
+        "ticket.proposal.v4",
     ]
 
 

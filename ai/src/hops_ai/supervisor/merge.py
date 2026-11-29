@@ -25,6 +25,7 @@ from hops_ai.harness.errors import OutputRejected, RetrievalUnavailable
 from hops_ai.rules.analysis import validate_analysis
 from hops_ai.rules.assessment import check_item_ids, validate_assessment
 from hops_ai.rules.progress import (
+    get_problem_message_ids,
     validate_evidence_scope,
 )
 from hops_ai.rules.proposals import (
@@ -180,15 +181,53 @@ def merge_inquiry_result(state: SupervisorState, result: InquiryResult) -> Super
         if key in questions and questions[key] != question:
             raise OutputRejected("같은 질문 묶음의 내용이 달라졌다")
         questions[key] = question
+    observations = dict(state["imageObservations"])
+    sources = {
+        image.attachmentId: (message, image)
+        for message in state["input"].messages
+        for image in message.imageAttachments
+    }
+    for item in result.imageObservations:
+        source = sources.get(item.attachmentId)
+        if source is None or (item.messageId, item.messageRevision) != (
+            source[0].id,
+            source[0].revision,
+        ):
+            raise OutputRejected("이미지 관찰의 출처가 실행 입력과 다릅니다")
+        if item.problemRef not in seen:
+            raise OutputRejected("이미지 관찰이 이번 Inquiry의 문제를 참조하지 않습니다")
+        if source[1].analysisProblemIds:
+            if item.problemRef not in source[1].analysisProblemIds:
+                raise OutputRejected("이미지 관찰이 선택한 분석 범위를 벗어났습니다")
+        elif item.messageId not in get_problem_message_ids(state, item.problemRef):
+            raise OutputRejected("이미지 관찰의 메시지가 해당 문제의 허용 출처가 아닙니다")
+        if item.questionRef is not None and (item.problemRef, item.questionRef) not in questions:
+            raise OutputRejected("이미지 관찰의 질문 참조가 올바르지 않습니다")
+        if item.observationRef in observations and observations[item.observationRef] != item:
+            raise OutputRejected("같은 이미지 관찰 참조의 내용이 변경됐습니다")
+        observations[item.observationRef] = item.model_copy(deep=True)
+    if len(observations) > 15 or any(
+        sum(item.attachmentId == other.attachmentId for other in observations.values()) > 3
+        for item in observations.values()
+    ):
+        raise OutputRejected("이미지 관찰이 실행 한도를 넘었습니다")
     analysis = dict(state["analysis"])
     analyzed: set[str] = set()
     for item in result.analysis:
         if item.problemRef not in seen or item.problemRef in analyzed:
             raise OutputRejected("분석이 이번 결과의 문제와 다르거나 같은 문제가 중복됐다")
         analyzed.add(item.problemRef)
-        validate_analysis(state, item, problems[item.problemRef])
+        validate_analysis(
+            {**state, "imageObservations": observations}, item, problems[item.problemRef]
+        )
         analysis[item.problemRef] = _preserve_analysis(analysis.get(item.problemRef), item)
-    candidate = {**state, "problems": problems, "questions": questions, "analysis": analysis}
+    candidate = {
+        **state,
+        "problems": problems,
+        "questions": questions,
+        "analysis": analysis,
+        "imageObservations": observations,
+    }
     validate_questions(candidate)
     return _complete_merge(candidate, result)
 
@@ -204,8 +243,21 @@ def _preserve_analysis(
         return latest.model_copy(deep=True)
     return latest.model_copy(
         update={
-            "keywords": latest.keywords or previous.keywords,
+            "keywords": latest.keywords
+            if latest.keywords or latest.imageKeywords
+            else previous.keywords,
+            "imageKeywords": latest.imageKeywords
+            if latest.keywords or latest.imageKeywords
+            else previous.imageKeywords,
             "featureCandidates": latest.featureCandidates or previous.featureCandidates,
+            # 입력 스냅샷은 실행 중 불변이다. 같은 실행의 재추출이 빠뜨린 판독 정보를 잃지 않되,
+            # 같은 첨부·항목의 새 판독(null 포함)이 있으면 최신 값으로 교체한다.
+            "imageFields": list(
+                {
+                    (hint.attachmentId, hint.field): hint
+                    for hint in (*previous.imageFields, *latest.imageFields)
+                }.values()
+            ),
         },
         deep=True,
     )
@@ -452,6 +504,24 @@ def merge_curator_result(
             # 입력에는 과정을 이해하도록 AI 질문·답변도 담긴다.
             # 사례의 출처는 사용자 원문만 허용한다.
             raise OutputRejected("사례 원문 출처는 사용자 메시지여야 한다")
+        from hops_ai.rules.image_evidence import confirmed_observations
+
+        image_sources = {
+            item.observationId: item
+            for item in confirmed_observations(state["input"], record.problemId)
+        }
+        source_ids = proposal.sourceImageObservationIds
+        if not proposal.sourceMessageIds and not source_ids:
+            raise OutputRejected("재사용 사례에는 원문 또는 확인 관찰 출처가 필요합니다")
+        if len(source_ids) != len(set(source_ids)) or not set(source_ids) <= image_sources.keys():
+            raise OutputRejected("사례 이미지 관찰 출처가 확인된 해당 문제의 관찰이 아닙니다")
+        if (
+            source_ids
+            and not proposal.sourceMessageIds
+            and proposal.problemStatement
+            not in {image_sources[source].text for source in source_ids}
+        ):
+            raise OutputRejected("이미지 단독 사례의 문제 설명이 확인 관찰과 다릅니다")
         ai_message_ids = message_ids - user_message_ids
         # 관계 근거로 쓸 수 있는 처리 기록: 원 기록과 같은 티켓의 이전 기록
         record_ids = {record.id} | {item.id for item in record.relatedRecords}
@@ -462,9 +532,13 @@ def merge_curator_result(
                 raise OutputRejected("사례의 적용 시스템이 원 처리 기록과 다르다")
             if not link.evidenceIds or len(link.evidenceIds) != len(set(link.evidenceIds)):
                 raise OutputRejected("사례 관계의 근거가 없거나 중복됐다")
-            if not set(link.evidenceIds) <= (set(state["evidence"]) | message_ids | record_ids):
+            if not set(link.evidenceIds) <= (
+                set(state["evidence"]) | message_ids | record_ids | set(image_sources)
+            ):
                 raise OutputRejected("사례 관계에 실제로 없는 근거를 사용했다")
-            if link.relation == "USES_CHECK" and set(link.evidenceIds) & ai_message_ids:
+            if link.relation == "USES_CHECK" and set(link.evidenceIds) & (
+                ai_message_ids | set(image_sources)
+            ):
                 # 확인했다는 연결은 AI가 물은 구절로 인정하지 않는다. 처리 기록·사용자 메시지만
                 # 근거다.
                 raise OutputRejected("USES_CHECK의 근거는 AI 메시지가 될 수 없다")

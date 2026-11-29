@@ -42,6 +42,9 @@ class ApprovedCaseBody(WireModel):
     origin: Literal["SYNTHETIC", "DEMO_VERIFIED", "OPERATIONAL"]
     confirmationOrigin: Literal["SYNTHETIC_PRESET", "HOPS_USER"]
     sourceMessageIds: list[WireUuid]
+    sourceImageObservationIds: list[WireUuid] = Field(
+        default_factory=list, max_length=15, exclude_if=lambda value: not value
+    )
     entityLinks: list[EntityLink]
     systemId: WireUuid
     confirmedCause: WireText | None

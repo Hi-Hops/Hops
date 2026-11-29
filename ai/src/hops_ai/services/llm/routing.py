@@ -43,7 +43,7 @@ def parse_model(spec: str) -> tuple[str, str]:
 
 
 def prompt_family(prompt_version: str) -> str:
-    """프롬프트 버전에서 버전 번호를 뺀 계열 이름. 예: `curator-draft-v4` → `curator-draft`."""
+    """프롬프트 버전에서 버전 번호를 뺀 계열 이름. 예: `curator-draft-v5` → `curator-draft`."""
     return _VERSION_SUFFIX.sub("", prompt_version)
 
 

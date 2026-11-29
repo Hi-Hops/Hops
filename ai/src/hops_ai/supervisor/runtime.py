@@ -1,9 +1,10 @@
 """공통 실행 제한을 Supervisor 요청·State·wire 오류에 연결하는 어댑터."""
 
 import traceback
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Mapping
 from dataclasses import replace
 from datetime import datetime
+from types import MappingProxyType
 
 from pydantic import ValidationError
 
@@ -22,9 +23,11 @@ from hops_ai.harness.errors import (
 )
 from hops_ai.harness.execution import RunExecution
 from hops_ai.services.llm.budgeted import BudgetedLLMClient
+from hops_ai.services.llm.client import LLMImage
 from hops_ai.services.llm.usage import UsageRecorder
 from hops_ai.services.shared import SharedServices
 from hops_ai.services.tools.budgeted import BudgetedToolGateway, ToolUnavailable
+from hops_ai.services.tracing import RunTracing
 from hops_ai.supervisor.state import RunPhase, SupervisorState, Usage
 
 
@@ -85,12 +88,22 @@ class SupervisorRuntime:
         self._execution = execution
         self.services = replace(
             services,
+            tracing=(
+                RunTracing(services.tracing.client, capture_content=False)
+                if request.publicationPolicy is not None
+                or request.imageObservationContext
+                or any(message.imageAttachments for message in request.messages)
+                else services.tracing
+            ),
             llm=BudgetedLLMClient(
                 services.llm,
                 budget,
                 UsageRecorder(),
                 ensure_active=self._execution.ensure_active,
                 run_id=context.run_id,
+                sensitive=request.publicationPolicy is not None
+                or bool(request.imageObservationContext)
+                or any(message.imageAttachments for message in request.messages),
             ),
             tools=BudgetedToolGateway(
                 services.tools,
@@ -102,6 +115,23 @@ class SupervisorRuntime:
     def ensure_active(self) -> None:
         """공통 실행기의 취소·기한·누적 한도 검사를 호출한다."""
         self._execution.ensure_active()
+
+    def attach_images(self, images: Mapping[str, LLMImage]) -> None:
+        """실행별 바이트를 읽기 전용 임시 자원으로 붙인다. 원래 SharedServices는 변경하지 않는다."""
+        self.ensure_active()
+        expected = {
+            image.attachmentId
+            for message in self._request.messages
+            for image in message.imageAttachments
+        }
+        if set(images) != expected or any(not image.privacy_guarded for image in images.values()):
+            raise InputRejected("실행 이미지의 가드레일 준비가 올바르지 않습니다")
+        self.services = replace(self.services, image_inputs=MappingProxyType(dict(images)))
+
+    @property
+    def request(self) -> AiRunRequest:
+        """이 실행에 고정된 입력을 반환한다."""
+        return self._request
 
     def sync_state(self, state: SupervisorState) -> SupervisorState:
         """공통 예산의 현재 사용량과 취소 여부를 새 State에 복사한다.
