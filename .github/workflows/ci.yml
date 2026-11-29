@@ -102,8 +102,10 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
+      - name: Install native OCR runtime
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libtesseract5 fonts-dejavu-core fonts-noto-cjk
       - name: Test and build Spring
-        run: ./gradlew --no-daemon test bootJar
+        run: ./gradlew --no-daemon check bootJar
       - name: Upload test report on failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -113,6 +115,8 @@ jobs:
           path: |
             backend/spring/hops/build/test-results/test/*.xml
             backend/spring/hops/build/reports/tests/test/
+            backend/spring/hops/build/test-results/ocrIntegrationTest/*.xml
+            backend/spring/hops/build/reports/tests/ocrIntegrationTest/
           if-no-files-found: ignore
           retention-days: 7
 
@@ -142,6 +146,7 @@ jobs:
         env:
           VITE_DATA_MODE: live
           VITE_API_BASE_URL: https://example.invalid
+          VITE_CHAT_IMAGE_ATTACHMENTS: 'false'
         run: npm run build
 
   ai:
@@ -209,7 +214,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.deployment == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -221,13 +226,24 @@ jobs:
       # .github 변경은 모든 검사를 선택하므로 워크플로와 자동화 스크립트도 이 job에서 검사한다.
       - name: Test workflow scripts
         run: node --test .github/scripts/*.test.cjs
+      - name: Build production frontend with image attachments
+        run: >-
+          docker build -f frontend/Dockerfile.deploy
+          --build-arg VITE_API_BASE_URL=https://example.test
+          --build-arg VITE_CHAT_IMAGE_ATTACHMENTS=true
+          -t hops-frontend:ci-proxy frontend
+      - name: Check HTTPS upload proxy and error responses
+        env:
+          HOPS_FRONTEND_TEST_IMAGE: hops-frontend:ci-proxy
+        run: python3 -m unittest discover -s deploy/ec2/tests -p test_frontend_proxy.py -v
       - name: Check workflow syntax and expressions
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           # actionlint v1.7.7 Linux amd64 release asset
-          curl --fail --silent --show-error --location --retry 3 --max-time 25 \
-            -H 'Accept: application/octet-stream' \
-            https://api.github.com/repos/rhysd/actionlint/releases/assets/221573254 \
-            -o "$RUNNER_TEMP/actionlint.tar.gz"
+          gh release download v1.7.7 --repo rhysd/actionlint \
+            --pattern actionlint_1.7.7_linux_amd64.tar.gz \
+            --output "$RUNNER_TEMP/actionlint.tar.gz"
           echo "023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -shellcheck=
@@ -266,6 +282,7 @@ jobs:
       AWS_REGION: ${{ vars.HOPS_AWS_REGION }}
       HOPS_EC2_INSTANCE_ID: ${{ vars.HOPS_EC2_INSTANCE_ID }}
       PUBLIC_ORIGIN: ${{ vars.HOPS_PUBLIC_ORIGIN }}
+      VITE_CHAT_IMAGE_ATTACHMENTS: ${{ vars.HOPS_CHAT_IMAGE_ATTACHMENTS_ENABLED || 'false' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -278,6 +295,7 @@ jobs:
           [[ "$AWS_REGION" =~ ^[a-z]{2}-[a-z]+-[0-9]+$ ]]
           [[ "$HOPS_EC2_INSTANCE_ID" =~ ^i-([0-9a-f]{8}|[0-9a-f]{17})$ ]]
           [[ "$PUBLIC_ORIGIN" =~ ^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]]
+          [[ "$VITE_CHAT_IMAGE_ATTACHMENTS" == true || "$VITE_CHAT_IMAGE_ATTACHMENTS" == false ]]
           latest=$(git ls-remote --exit-code origin refs/heads/develop | cut -f1)
           if [[ "$latest" != "$GITHUB_SHA" ]]; then
             echo 'A newer develop commit exists; this deployment is skipped.'
@@ -313,7 +331,7 @@ jobs:
           aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$registry"
           docker build -t "$registry/hops-spring:$tag" backend/spring/hops
           docker build -t "$registry/hops-ai:$tag" ai
-          docker build -f frontend/Dockerfile.deploy --build-arg "VITE_API_BASE_URL=$PUBLIC_ORIGIN" -t "$registry/hops-frontend:$tag" frontend
+          docker build -f frontend/Dockerfile.deploy --build-arg "VITE_API_BASE_URL=$PUBLIC_ORIGIN" --build-arg "VITE_CHAT_IMAGE_ATTACHMENTS=$VITE_CHAT_IMAGE_ATTACHMENTS" -t "$registry/hops-frontend:$tag" frontend
           docker run --rm --entrypoint java "$registry/hops-spring:$tag" -version
           docker run --rm --entrypoint python "$registry/hops-ai:$tag" -c 'import hops_ai.main'
           docker run --rm --entrypoint sh "$registry/hops-frontend:$tag" -c 'test -s /srv/index.html && test -d /srv/assets && test -s /etc/nginx/templates/default.conf.template'
