@@ -323,6 +323,9 @@ export function CaseEditor({ detail, reviewTarget }: CaseEditorProps) {
                 ? '운영 기록'
                 : '출처 확인 필요'}{' '}
           · 확인된 원인: {record?.confirmedCause ?? version.confirmedCause ?? '미확인'}
+          {!!version.sourceImageObservationIds?.length && (
+            <> · 확인한 이미지 관찰 {version.sourceImageObservationIds.length}건</>
+          )}
         </p>
         {draft.stale && (
           <div className={styles.warning} role="alert">

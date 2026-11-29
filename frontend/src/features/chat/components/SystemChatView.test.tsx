@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
@@ -6,6 +6,8 @@ import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useSession } from '@/features/auth';
+import { useSystemOperations } from '@/features/inquiry';
+import * as commands from '@/shared/api/systemCommands';
 import { systems } from '@/shared/api/systemMockData';
 import type { ChatMessage, InquiryResult, Problem } from '@/shared/api/types/hopsSystem1';
 import { useSystemChat } from '../hooks/useSystemChat';
@@ -134,7 +136,105 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.mocked(useSystemChat).mockReset();
+  vi.restoreAllMocks();
+  useSystemOperations.setState({ pending: {} });
+  vi.unstubAllEnvs();
   localStorage.clear();
+});
+
+it.each(['FAILED', 'TIMED_OUT'])(
+  'F003-CONTRACT %s 실행은 다시 보내기로 같은 요청을 재시도하고 새 메시지를 만들지 않는다',
+  async (status) => {
+    const runId = crypto.randomUUID();
+    const state = chatState(0, false, []);
+    vi.mocked(useSystemChat).mockReturnValue({
+      ...state,
+      run: {
+        id: runId,
+        inquiryId,
+        inquiryVersion: 1,
+        answerMessageId: answer.id,
+        status,
+        error: {
+          code: 'AI_UNAVAILABLE',
+          message: '답변을 완료하지 못했어요.',
+          requestId: crypto.randomUUID(),
+          retryable: true,
+          fieldErrors: [],
+        },
+      },
+    });
+    const sent = vi.spyOn(commands, 'sendSystemCommand').mockImplementation((command) =>
+      Promise.resolve({
+        requestId: command.body.requestId,
+        operationId: crypto.randomUUID(),
+        state: 'SUCCEEDED',
+        resource: { type: 'RUN', id: crypto.randomUUID() },
+        error: null,
+      }),
+    );
+    render(<SystemChatView inquiryId={inquiryId} />, { wrapper: Providers });
+    expect(screen.queryByRole('button', { name: '다시 분석' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '다시 보내기' }));
+    await waitFor(() => {
+      expect(sent).toHaveBeenCalledOnce();
+    });
+    expect(sent.mock.calls[0]?.[0]).toMatchObject({
+      path: `/api/v2/runs/${runId}/retries`,
+      body: { expectedInquiryVersion: 1 },
+      expectedResource: { type: 'RUN' },
+    });
+    await screen.findByText('저장했어요. 최신 상태를 확인해 주세요.');
+  },
+);
+
+it('F003-CONTRACT 이미지 확인 질문은 채팅 본문에만 표시하고 별도 선택 폼을 요구하지 않는다', () => {
+  const observation = {
+    observationId: crypto.randomUUID(),
+    observationRevision: 1,
+    attachmentId: crypto.randomUUID(),
+    problemId,
+    text: '오류 화면',
+    state: 'UNCONFIRMED' as const,
+  };
+  const state = chatState(1, false, []);
+  vi.mocked(useSystemChat).mockReturnValue({
+    ...state,
+    items: [
+      { ...answer, content: '화면에 오류가 표시되나요?', imageObservationQuestions: [observation] },
+    ],
+  });
+  vi.stubEnv('VITE_CHAT_IMAGE_ATTACHMENTS', 'true');
+  render(<SystemChatView inquiryId={inquiryId} />, { wrapper: Providers });
+  expect(screen.getAllByText('화면에 오류가 표시되나요?')).toHaveLength(1);
+  expect(screen.queryByRole('region', { name: '이미지 관찰 확인' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '응답 저장' })).not.toBeInTheDocument();
+  expect(screen.getByRole('textbox', { name: '메시지 입력' })).toBeEnabled();
+});
+
+it('F003-CONTRACT 이미지 이력은 관리 메뉴 없이 기존 메시지 정정을 제공한다', () => {
+  const state = chatState(1, false, []);
+  vi.stubEnv('VITE_CHAT_IMAGE_ATTACHMENTS', 'true');
+  vi.stubEnv('VITE_DATA_MODE', 'mock');
+  vi.mocked(useSystemChat).mockReturnValue({
+    ...state,
+    items: [
+      {
+        ...answer,
+        sender: 'USER',
+        attachments: [{ id: crypto.randomUUID(), mediaType: 'image/png', byteSize: 10 }],
+      },
+    ],
+  });
+  render(<SystemChatView inquiryId={inquiryId} />, { wrapper: Providers });
+  expect(
+    screen.queryByText('시연에서는 이미지 공개 및 분석 대상을 설정할 수 없어요.'),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByText('이미지 공유·재분석 관리')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '내용 정정' })).toBeEnabled();
+  expect(screen.queryByRole('button', { name: '공개 문제 선택' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '분석 문제 선택' })).not.toBeInTheDocument();
 });
 
 it('F005-CONTRACT-03 분석이 시작·종료돼도 닫은 접수 결과의 모달은 다시 열지 않는다', async () => {

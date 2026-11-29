@@ -31,6 +31,7 @@ import { ProblemStatusContent } from './ProblemStatusContent';
 import { ProgressSteps } from './ProgressSteps';
 import { SystemMessageComposer } from './SystemMessageComposer';
 import { SystemMessageRevision } from './SystemMessageRevision';
+import { MessageImage } from './MessageImage';
 import styles from './ChatView.module.css';
 
 export function SystemChatView({ inquiryId }: { inquiryId: string }) {
@@ -103,6 +104,7 @@ export function SystemChatView({ inquiryId }: { inquiryId: string }) {
   const title = inquiryTitle(storedInquiry);
   // 연결 상태 점은 가장 최근 Hops 라벨 하나에만 둔다. 분석 중에는 진행 표시의 라벨에 둔다.
   const lastAiId = chat.items.filter((m) => m.sender === 'AI').at(-1)?.id;
+  const lastMessage = chat.items.at(-1);
   const meta = [
     ...resultMetaParts(inquiry),
     `${isToday(inquiry.createdAt) ? '오늘 ' : ''}${displayChatTime(inquiry.createdAt)} 시작`,
@@ -196,6 +198,16 @@ export function SystemChatView({ inquiryId }: { inquiryId: string }) {
                     ) : (
                       <p>{message.content}</p>
                     )}
+                    {message.attachments?.map((attachment, position) => (
+                      <div key={`${actor}:${attachment.id}`}>
+                        <MessageImage
+                          actor={actor}
+                          inquiryId={inquiryId}
+                          attachmentId={attachment.id}
+                          position={position}
+                        />
+                      </div>
+                    ))}
                   </div>
                   {message.sender === 'AI' &&
                     resolutions
@@ -243,18 +255,21 @@ export function SystemChatView({ inquiryId }: { inquiryId: string }) {
                 <strong>{run.error.message}</strong>
                 <p>이미 저장된 메시지와 티켓은 유지돼요.</p>
                 {run.error.retryable && ['FAILED', 'TIMED_OUT'].includes(run.status) && (
-                  <SystemCommandButton
-                    key={run.id}
-                    operationKey={`run:${run.id}`}
-                    createCommand={(requestId) =>
-                      retryRunCommand(run.id, {
-                        requestId,
-                        expectedInquiryVersion: inquiry.inquiryVersion,
-                      })
-                    }
-                    label="다시 분석"
-                    disabled={!editableInquiryStatus(inquiry.status)}
-                  />
+                  <>
+                    <p>같은 메시지와 첨부 이미지로 다시 요청할 수 있어요.</p>
+                    <SystemCommandButton
+                      key={run.id}
+                      operationKey={`run:${run.id}`}
+                      createCommand={(requestId) =>
+                        retryRunCommand(run.id, {
+                          requestId,
+                          expectedInquiryVersion: inquiry.inquiryVersion,
+                        })
+                      }
+                      label="다시 보내기"
+                      disabled={!editableInquiryStatus(inquiry.status)}
+                    />
+                  </>
                 )}
               </div>
             )}
@@ -285,6 +300,12 @@ export function SystemChatView({ inquiryId }: { inquiryId: string }) {
               <SystemMessageComposer
                 inquiry={inquiry}
                 disabled={!chat.ready}
+                {...(lastMessage?.sender === 'AI' ? { replyToMessageId: lastMessage.id } : {})}
+                // 불러온 메시지 기준이라 이전 페이지가 남아 있으면 적게 셀 수 있다. 서버가 최종 거부한다.
+                usedImages={chat.items.reduce(
+                  (count, message) => count + (message.attachments?.length ?? 0),
+                  0,
+                )}
                 onStored={() => {
                   bottom();
                 }}
