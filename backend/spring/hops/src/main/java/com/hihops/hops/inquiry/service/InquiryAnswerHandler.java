@@ -3,6 +3,7 @@ package com.hihops.hops.inquiry.service;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
@@ -12,9 +13,9 @@ import com.hihops.hops.agent.domain.AgentTask;
 import com.hihops.hops.agent.service.AgentResultRejectedException;
 import com.hihops.hops.agent.service.AgentRunResultHandler;
 import com.hihops.hops.inquiry.domain.Inquiry;
+import com.hihops.hops.inquiry.repository.InquiryProblemRepository;
 import com.hihops.hops.inquiry.repository.InquiryRepository;
 import com.hihops.hops.inquiry.repository.MessageRepository;
-import com.hihops.hops.inquiry.repository.InquiryProblemRepository;
 import com.hihops.hops.realtime.dto.MessageStoredEvent;
 import com.hihops.hops.user.domain.Member;
 
@@ -48,6 +49,8 @@ public class InquiryAnswerHandler implements AgentRunResultHandler {
     private final GuideResultWriter guides;
     private final InquiryProblemRepository problems;
     private final ProblemQuestionWriter problemQuestions;
+    private final ImageObservationWriter imageObservations;
+    private final ImageDisclosureIntents imageDisclosure;
 
     @Override
     public AgentTask task() {
@@ -102,10 +105,13 @@ public class InquiryAnswerHandler implements AgentRunResultHandler {
         var guide = guides.apply(run, inquiry, answerMessageId, input, result);
         var stored = problemQuestions.apply(run, inquiry, answerMessageId, input, result,
                 guide == null ? null : guide.problemRef());
+        int observations = imageObservations.storeResolved(run.getId(), inquiry.getId(),
+                inquiry.getRequester().getId(), answerMessageId, input, result, guide, stored);
+        imageDisclosure.apply(inquiry.getId(), inquiry.getRequester().getId());
         // 저장한 AI 답변을 문의 구독에 알린다. 결과 반영 거래가 commit된 뒤에만 전달된다
         eventPublisher.publishEvent(MessageStoredEvent.of(inquiry.getId(), inquiry.getVersion(), answerMessageId, null));
         if (!requiresFollowUp) completeResolvedInquiry(inquiry, result);
-        return validationOf(result, guide, stored, requiresFollowUp);
+        return validationOf(result, guide, stored, requiresFollowUp, observations);
     }
 
     private static boolean requiresFollowUp(JsonNode result) {
@@ -121,7 +127,7 @@ public class InquiryAnswerHandler implements AgentRunResultHandler {
         var current = problems.findByInquiry_IdAndDeletedAtIsNullOrderByProblemNo(inquiry.getId());
         if (current.isEmpty() || problems.countUnresolved(inquiry.getId()) != 0
                 || result.path("questions").size() > 0 || result.path("ticketProposals").size() > 0) return;
-        var known = current.stream().map(problem -> problem.getId().toString()).collect(java.util.stream.Collectors.toSet());
+        var known = current.stream().map(problem -> problem.getId().toString()).collect(Collectors.toSet());
         for (var proposal : result.path("problemProposals")) {
             if (!known.contains(proposal.path("problemRef").asString())) return; // 미적용 새 문제를 완료로 숨기지 않는다.
         }
@@ -148,7 +154,7 @@ public class InquiryAnswerHandler implements AgentRunResultHandler {
 
     // 반영한 것과 받았지만 아직 저장하지 않는 AI 제안을 구분해 남긴다.
     private String validationOf(JsonNode result, GuideResultWriter.Applied guide, ProblemQuestionWriter.Applied stored,
-            boolean requiresFollowUp) {
+            boolean requiresFollowUp, int observations) {
         boolean proposalsApplied = proposalsApplied(result, guide, stored);
         // 모든 질문이 새로 저장됐거나 이미 저장된 묶음이어서 건너뛴 경우에만 반영된 것이다
         boolean questionsApplied = result.path("questions").isArray() && !result.path("questions").isEmpty()
@@ -179,6 +185,7 @@ public class InquiryAnswerHandler implements AgentRunResultHandler {
         }
         if (proposalsApplied) applied.add("problemProposals");
         if (questionsApplied) applied.add("questions");
+        if (observations > 0) applied.add("imageObservations");
         var ignored = validation.putArray("unapplied");
         unapplied.forEach(ignored::add);
         return validation.toString();

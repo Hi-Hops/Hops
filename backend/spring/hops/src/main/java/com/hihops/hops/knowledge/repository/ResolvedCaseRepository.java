@@ -24,11 +24,13 @@ public interface ResolvedCaseRepository extends JpaRepository<ResolvedCase, UUID
             SELECT c FROM ResolvedCase c
             WHERE c.itSystem.id IN :systemIds AND c.deletedAt IS NULL AND c.itSystem.deletedAt IS NULL
             AND (:status IS NULL OR c.caseStatus = :status)
+            AND function('hops_case_image_sources_current', c.id) = true
             ORDER BY c.updatedAt DESC, c.id DESC
             """, countQuery = """
             SELECT count(c) FROM ResolvedCase c
             WHERE c.itSystem.id IN :systemIds AND c.deletedAt IS NULL AND c.itSystem.deletedAt IS NULL
             AND (:status IS NULL OR c.caseStatus = :status)
+            AND function('hops_case_image_sources_current', c.id) = true
             """)
     Page<ResolvedCase> findVisible(Collection<UUID> systemIds, CaseStatus status, Pageable pageable);
 
@@ -40,6 +42,7 @@ public interface ResolvedCaseRepository extends JpaRepository<ResolvedCase, UUID
             WHERE c.id = :id AND c.deletedAt IS NULL AND c.itSystem.deletedAt IS NULL
             AND c.sourceWorkLog.ticket.deletedAt IS NULL AND c.sourceWorkLog.ticket.inquiry.deletedAt IS NULL
             AND c.sourceWorkLog.ticket.inquiryProblem.deletedAt IS NULL
+            AND function('hops_case_image_sources_current', c.id) = true
             """)
     Optional<ResolvedCase> findActiveDetail(UUID id);
 

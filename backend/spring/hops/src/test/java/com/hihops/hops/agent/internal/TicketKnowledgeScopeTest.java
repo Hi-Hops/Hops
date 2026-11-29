@@ -4,12 +4,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.mock;
 
-import java.util.List;
-import java.util.UUID;
-import org.junit.jupiter.api.Test;
-import com.hihops.hops.agent.dto.AiRunRequest;
 import com.hihops.hops.agent.dto.AiRunRequest.*;
+import com.hihops.hops.agent.dto.AiRunRequest;
+import com.hihops.hops.global.exception.BusinessException;
 import com.hihops.hops.inquiry.domain.RequestIntent;
 import com.hihops.hops.inquiry.domain.WorkType;
 import com.hihops.hops.itsystem.dto.SupportedSystemResponse;
@@ -17,7 +16,9 @@ import com.hihops.hops.itsystem.dto.SystemCode;
 import com.hihops.hops.ticket.dto.StandardRequestResponse.*;
 import com.hihops.hops.ticket.service.TicketKnowledgeReader;
 import com.hihops.hops.user.domain.Member;
-import com.hihops.hops.global.exception.BusinessException;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
 class TicketKnowledgeScopeTest {
@@ -25,7 +26,8 @@ class TicketKnowledgeScopeTest {
     final UUID evidenceId = UUID.randomUUID();
     final Member requester = mock(Member.class);
     final TicketKnowledgeReader reader = mock(TicketKnowledgeReader.class);
-    final TicketCreationValidator validator = new TicketCreationValidator(reader, JsonMapper.builder().build());
+    final TicketCreationValidator validator = new TicketCreationValidator(reader, JsonMapper.builder().build(),
+            mock(ImagePublicationBoundary.class));
     final RequestDetailsResponse details = new RequestDetailsResponse(null, null, null, null, null, null, null, null, List.of());
     final KnowledgeEvidenceResponse evidence = new KnowledgeEvidenceResponse(evidenceId, UUID.randomUUID(), 1,
             "GUIDE", "가상 근거", "가상 발췌", system, null, "가상 조건", "EMPLOYEE", "SYNTHETIC");

@@ -27,6 +27,7 @@ import tools.jackson.databind.json.JsonMapper;
 public class TicketCreationValidator {
     private final TicketKnowledgeReader knowledge;
     private final JsonMapper mapper;
+    private final ImagePublicationBoundary imagePublication;
 
     public void validate(TicketCreationCommand command, AiRunRequest input, Member requester) {
         var p = command.problem();
@@ -37,10 +38,11 @@ public class TicketCreationValidator {
                 && Set.of(WorkType.SERVICE_REQUEST, WorkType.INVESTIGATION,
                         WorkType.CHANGE_REQUEST, WorkType.REVIEW_REQUIRED).contains(p.processingType())
                 && p.intent() != RequestIntent.OUT_OF_SCOPE);
+        boolean image = ImagePublicationBoundary.required(input);
         require(Objects.equals(t.responsibleSystemCandidateId(), s.responsibleSystemCandidateId())
-                && p.summary().equals(s.summary()) && p.facts().equals(s.confirmedFacts())
-                && p.assumptions().equals(s.assumptions()) && p.unknowns().equals(s.unknowns())
-                && p.details().equals(s.details()) && s.knowledge() != null && s.responsibilityEvidenceIds() != null);
+                && (image || p.summary().equals(s.summary()) && p.facts().equals(s.confirmedFacts())
+                    && p.assumptions().equals(s.assumptions()) && p.unknowns().equals(s.unknowns())
+                    && p.details().equals(s.details())) && s.knowledge() != null && s.responsibilityEvidenceIds() != null);
         Set<UUID> systems = new HashSet<>(input.systems().stream().map(it -> it.id()).toList());
         require(systems.contains(p.reportedSystemCandidateId()) && systems.contains(t.responsibleSystemCandidateId()));
         var original = input.problems().stream().filter(it -> it.id().toString().equals(p.problemRef())).findFirst();
@@ -65,6 +67,7 @@ public class TicketCreationValidator {
                     && original.get().standardRequest().details().acceptanceCriteria().contains(c));
         }
         Set<UUID> messageIds = allowedMessages(input, p.problemRef());
+        imagePublication.validate(command, input, messageIds);
         require(s.knowledge().size() <= 5);
         var knowledgeIds = s.knowledge().stream().map(it -> it.id()).toList();
         require(new HashSet<>(knowledgeIds).size() == knowledgeIds.size());
@@ -85,10 +88,16 @@ public class TicketCreationValidator {
                 && (it.systemId() == null || input.accessContext().systemIds().contains(it.systemId()))));
         // digest·승인·현재 ACL 및 원문 발췌를 기존 검색 검증기로 대조한다. 필터링으로 조용히 누락시키지 않는다.
         require(knowledge.visible(mapper.writeValueAsString(s.knowledge()), requester).equals(s.knowledge()));
-        for (var fact : p.facts()) {
-            require(!fact.sourceMessageIds().isEmpty() || !fact.knowledgeEvidenceIds().isEmpty());
-        }
+        var publicFacts = image ? s.confirmedFacts() : p.facts();
+        var publicAssumptions = image ? s.assumptions() : p.assumptions();
         for (var fact : Stream.concat(p.facts().stream(), p.assumptions().stream()).toList()) {
+            require(messageIds.containsAll(fact.sourceMessageIds()) && knowledgeIds.containsAll(fact.knowledgeEvidenceIds()));
+        }
+        for (var fact : publicFacts) {
+            require(!fact.sourceMessageIds().isEmpty() || !fact.knowledgeEvidenceIds().isEmpty()
+                    || ImagePublicationBoundary.required(input) && !fact.sourceImageObservationIds().isEmpty());
+        }
+        for (var fact : Stream.concat(publicFacts.stream(), publicAssumptions.stream()).toList()) {
             require(messageIds.containsAll(fact.sourceMessageIds()) && knowledgeIds.containsAll(fact.knowledgeEvidenceIds()));
         }
         Set<UUID> allowed = new HashSet<>(messageIds);
@@ -99,7 +108,7 @@ public class TicketCreationValidator {
         require(p.reportedSystemCandidateId().equals(t.responsibleSystemCandidateId())
                 || !t.evidenceIds().isEmpty() || !s.responsibilityEvidenceIds().isEmpty());
         Set<UUID> sourceIds = new HashSet<>();
-        Stream.concat(p.facts().stream(), p.assumptions().stream()).forEach(f -> sourceIds.addAll(f.sourceMessageIds()));
+        Stream.concat(publicFacts.stream(), publicAssumptions.stream()).forEach(f -> sourceIds.addAll(f.sourceMessageIds()));
         sourceIds.addAll(t.evidenceIds());
         sourceIds.addAll(s.responsibilityEvidenceIds());
         Set<UUID> requiredLinks = new HashSet<>();

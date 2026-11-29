@@ -1,6 +1,8 @@
 package com.hihops.hops.agent.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -11,6 +13,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,6 +25,8 @@ import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -30,9 +38,14 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import com.hihops.hops.agent.client.AgentRunClient;
+import com.hihops.hops.inquiry.support.InquiryImageFixtures;
+import com.hihops.hops.ticket.dto.StandardRequestResponse.KnowledgeEvidenceResponse;
+import com.hihops.hops.ticket.dto.StandardRequestResponse.RequestDetailsResponse;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * 문의 생성 → AI 전달 → 결과 반영의 업무 쪽 흐름을 실제 테스트 DB로 확인한다. AI 서버 대신 AgentRunClient만 가짜로 두고,
@@ -74,28 +87,28 @@ class InquiryAnswerFlowTest {
 
     private JsonNode guideSnapshot(UUID runId, UUID inquiryId) throws Exception {
         String text = ANSWER;
-        String digest = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
-                .digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(text.getBytes(StandardCharsets.UTF_8)));
         jdbc.update("INSERT INTO knowledge_document(id,title,document_type,it_system_id,access_level,data_split,review_status) VALUES (?,'가상 직원 가이드','EMPLOYEE_GUIDE',?,'EMPLOYEE','RAG','APPROVED')", guideDocument, systemId);
         jdbc.update("INSERT INTO knowledge_document_version(knowledge_document_id,version_no,content,content_digest,source_metadata,review_status) VALUES (?,1,?,?,?::jsonb,'APPROVED')", guideDocument, text, digest,
                 "{\"origin\":\"SYNTHETIC\",\"applicability\":\"가상 로그인 화면\",\"appliesToSystemVersion\":null}");
-        var snapshot = (tools.jackson.databind.node.ObjectNode) succeeded(runId, inquiryId, 1, text);
-        var result = (tools.jackson.databind.node.ObjectNode) snapshot.path("result");
+        var snapshot = (ObjectNode) succeeded(runId, inquiryId, 1, text);
+        var result = (ObjectNode) snapshot.path("result");
         var problem = result.putArray("problemProposals").addObject().put("problemRef", "new:guide")
                 .put("summary", "가상 로그인 안내").put("intent", "HOW_TO").put("processingType", "KNOWLEDGE_QA")
                 .put("reportedSystemCandidateId", systemId.toString());
         problem.putArray("facts"); problem.putArray("assumptions"); problem.putArray("unknowns");
-        problem.set("details", jsonMapper.valueToTree(new com.hihops.hops.ticket.dto.StandardRequestResponse.RequestDetailsResponse(
-                "로그인 화면", null, null, null, null, null, null, null, java.util.List.of())));
+        problem.set("details", jsonMapper.valueToTree(new RequestDetailsResponse(
+                "로그인 화면", null, null, null, null, null, null, null, List.of())));
         result.putObject("guide").put("problemRef", "new:guide").put("messageText", text)
                 .putArray("evidenceIds").add(guideEvidence.toString());
-        result.putArray("evidence").add(jsonMapper.valueToTree(new com.hihops.hops.ticket.dto.StandardRequestResponse.KnowledgeEvidenceResponse(
+        result.putArray("evidence").add(jsonMapper.valueToTree(new KnowledgeEvidenceResponse(
                 guideEvidence, guideDocument, 1, "GUIDE", "가상 직원 가이드", text, systemId, null, "가상 로그인 화면", "EMPLOYEE", "SYNTHETIC")));
         return snapshot;
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"RESOLVED", "UNRESOLVED"})
+    @ParameterizedTest
+    @ValueSource(strings = {"RESOLVED", "UNRESOLVED"})
     void AI_안내_저장부터_GUIDE_확인요청_조회와_문의자_응답까지_연결한다(String decision) throws Exception {
         UUID inquiryId = createInquiry("로그인 화면 사용법을 알려 주세요");
         UUID runId = runOf(inquiryId);
@@ -151,12 +164,12 @@ class InquiryAnswerFlowTest {
         // 승인 본문은 문단 셋이고 안내는 그중 ANSWER 문단만 골랐다
         String content = "## 목적\n문서 조회를 안내한다.\n\n" + ANSWER + "\n\n## 참고\n보존 기간이 지난 문서는 보이지 않는다.";
         jdbc.update("UPDATE knowledge_document_version SET content=?, content_digest=? WHERE knowledge_document_id=?", content,
-                java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
-                        .digest(content.getBytes(java.nio.charset.StandardCharsets.UTF_8))), guideDocument);
+                HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                        .digest(content.getBytes(StandardCharsets.UTF_8))), guideDocument);
         String text = ANSWER + "\n\n참고 자료: 가상 직원 가이드";
-        var result = (tools.jackson.databind.node.ObjectNode) snapshot.path("result");
+        var result = (ObjectNode) snapshot.path("result");
         result.put("answer", text);
-        ((tools.jackson.databind.node.ObjectNode) result.path("guide")).put("messageText", text);
+        ((ObjectNode) result.path("guide")).put("messageText", text);
         when(client.snapshot(runId.toString())).thenReturn(snapshot);
 
         dispatcher.deliver(runId);
@@ -167,8 +180,8 @@ class InquiryAnswerFlowTest {
         assertThat(messages.get(1).path("content").asString()).isEqualTo(text);
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"withdrawn", "deleted", "staff"})
+    @ParameterizedTest
+    @ValueSource(strings = {"withdrawn", "deleted", "staff"})
     void 안내_뒤_근거를_볼_수_없게_되면_문의자_화면에서_안내_본문과_확인_요약을_숨긴다(String change) throws Exception {
         UUID inquiryId = createInquiry("로그인 화면 사용법을 알려 주세요");
         UUID runId = runOf(inquiryId);
@@ -195,8 +208,8 @@ class InquiryAnswerFlowTest {
         // 확인 요청을 직접 조회해도 요약을 숨긴다
         String requestPath = "/api/v2/resolution-requests/" + problem.path("activeResolutionRequest").path("id").asString();
         mockMvc.perform(as(get(requestPath))).andExpect(status().isOk())
-                .andExpect(jsonPath("$.resultSummary").value(org.hamcrest.Matchers.containsString("안내 내용을 숨겼어요")))
-                .andExpect(jsonPath("$.resultSummary").value(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString(ANSWER))));
+                .andExpect(jsonPath("$.resultSummary").value(containsString("안내 내용을 숨겼어요")))
+                .andExpect(jsonPath("$.resultSummary").value(not(containsString(ANSWER))));
         // 저장된 원문은 바꾸지 않는다
         assertThat(jdbc.queryForObject("SELECT content FROM message WHERE id=?", String.class, answerMessageIdOf(runId)))
                 .isEqualTo(ANSWER);
@@ -211,13 +224,13 @@ class InquiryAnswerFlowTest {
         String otherText = "공통 로그인 화면에서 비밀번호 재설정 메뉴를 먼저 확인해 보세요.";
         jdbc.update("INSERT INTO knowledge_document(id,title,document_type,it_system_id,access_level,data_split,review_status) VALUES (?,'가상 직원 가이드 2','EMPLOYEE_GUIDE',?,'EMPLOYEE','RAG','APPROVED')", otherDocument, systemId);
         jdbc.update("INSERT INTO knowledge_document_version(knowledge_document_id,version_no,content,content_digest,source_metadata,review_status) VALUES (?,1,?,?,?::jsonb,'APPROVED')", otherDocument, otherText,
-                java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
-                        .digest(otherText.getBytes(java.nio.charset.StandardCharsets.UTF_8))),
+                HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                        .digest(otherText.getBytes(StandardCharsets.UTF_8))),
                 "{\"origin\":\"SYNTHETIC\",\"applicability\":\"가상 로그인 화면\",\"appliesToSystemVersion\":null}");
-        var result = (tools.jackson.databind.node.ObjectNode) snapshot.path("result");
-        ((tools.jackson.databind.node.ArrayNode) result.path("guide").path("evidenceIds")).add(otherEvidence.toString());
-        ((tools.jackson.databind.node.ArrayNode) result.path("evidence")).add(jsonMapper.valueToTree(
-                new com.hihops.hops.ticket.dto.StandardRequestResponse.KnowledgeEvidenceResponse(otherEvidence, otherDocument, 1,
+        var result = (ObjectNode) snapshot.path("result");
+        ((ArrayNode) result.path("guide").path("evidenceIds")).add(otherEvidence.toString());
+        ((ArrayNode) result.path("evidence")).add(jsonMapper.valueToTree(
+                new KnowledgeEvidenceResponse(otherEvidence, otherDocument, 1,
                         "GUIDE", "가상 직원 가이드 2", otherText, systemId, null, "가상 로그인 화면", "EMPLOYEE", "SYNTHETIC")));
         when(client.snapshot(runId.toString())).thenReturn(snapshot);
         dispatcher.deliver(runId);
@@ -235,22 +248,22 @@ class InquiryAnswerFlowTest {
         assertThat(problem.path("activeResolutionRequest").path("resultSummary").asString()).contains("안내 내용을 숨겼어요");
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"withdrawn", "uncited", "unknown-problem", "unsupported-system", "staff", "null-details", "conflicting-ticket", "invented-text", "other-source"})
+    @ParameterizedTest
+    @ValueSource(strings = {"withdrawn", "uncited", "unknown-problem", "unsupported-system", "staff", "null-details", "conflicting-ticket", "invented-text", "other-source"})
     void 잘못된_안내는_답변과_GUIDE_요청을_함께_저장하지_않는다(String invalid) throws Exception {
         UUID inquiryId = createInquiry("로그인 방법을 알려 주세요");
         UUID runId = runOf(inquiryId);
         var snapshot = guideSnapshot(runId, inquiryId);
-        var result = (tools.jackson.databind.node.ObjectNode) snapshot.path("result");
-        var guide = (tools.jackson.databind.node.ObjectNode) result.path("guide");
+        var result = (ObjectNode) snapshot.path("result");
+        var guide = (ObjectNode) result.path("guide");
         switch (invalid) {
             case "withdrawn" -> jdbc.update("UPDATE knowledge_document SET review_status='PENDING' WHERE id=?", guideDocument);
             case "uncited" -> guide.putArray("evidenceIds");
             case "unknown-problem" -> guide.put("problemRef", "new:absent");
-            case "unsupported-system" -> ((tools.jackson.databind.node.ObjectNode) result.path("problemProposals").get(0))
+            case "unsupported-system" -> ((ObjectNode) result.path("problemProposals").get(0))
                     .put("reportedSystemCandidateId", UUID.randomUUID().toString());
             case "staff" -> jdbc.update("UPDATE knowledge_document SET access_level='STAFF' WHERE id=?", guideDocument);
-            case "null-details" -> ((tools.jackson.databind.node.ObjectNode) result.path("problemProposals").get(0)).putNull("details");
+            case "null-details" -> ((ObjectNode) result.path("problemProposals").get(0)).putNull("details");
             case "conflicting-ticket" -> result.putArray("ticketProposals").addObject().put("problemRef", "new:guide");
             // 승인 본문에 없는 문장(모델이 쓴 안내)과, 출처 줄 뒤에 붙인 다른 문장은 저장하지 않는다
             case "invented-text" -> {
@@ -288,12 +301,12 @@ class InquiryAnswerFlowTest {
                         "requestId", sendId, "expectedInquiryVersion", 1, "content", "같은 화면 안내를 다시 확인해 주세요",
                         "problemIds", List.of(problem.path("id").asString()))))).andExpect(status().isOk());
         UUID nextRun = jdbc.queryForObject("SELECT current_run_id FROM inquiry WHERE id=?", UUID.class, inquiryId);
-        var next = (tools.jackson.databind.node.ObjectNode) firstSnapshot.deepCopy();
+        var next = (ObjectNode) firstSnapshot.deepCopy();
         next.put("runId", nextRun.toString());
-        var result = (tools.jackson.databind.node.ObjectNode) next.path("result");
+        var result = (ObjectNode) next.path("result");
         result.put("runId", nextRun.toString()).put("inquiryVersion", 2);
-        ((tools.jackson.databind.node.ObjectNode) result.path("guide")).put("problemRef", problem.path("id").asString());
-        ((tools.jackson.databind.node.ObjectNode) result.path("problemProposals").get(0)).put("problemRef", problem.path("id").asString());
+        ((ObjectNode) result.path("guide")).put("problemRef", problem.path("id").asString());
+        ((ObjectNode) result.path("problemProposals").get(0)).put("problemRef", problem.path("id").asString());
         when(client.snapshot(nextRun.toString())).thenReturn(next);
         dispatcher.deliver(nextRun);
         var current = mockMvc.perform(as(get("/api/v2/inquiries/" + inquiryId))).andExpect(status().isOk()).andReturn();
@@ -326,10 +339,10 @@ class InquiryAnswerFlowTest {
         UUID runId = runOf(inquiryId);
         UUID source = jdbc.queryForObject("SELECT id FROM message WHERE inquiry_id=? AND sender_type='USER'", UUID.class, inquiryId);
         // 실제 AI처럼 안내하는 문제의 확인 사실이 사용자 메시지를 출처로 인용한다
-        var guided = (tools.jackson.databind.node.ObjectNode) guideSnapshot(runId, inquiryId);
-        ((tools.jackson.databind.node.ArrayNode) guided.path("result").path("problemProposals").get(0).path("facts"))
+        var guided = (ObjectNode) guideSnapshot(runId, inquiryId);
+        ((ArrayNode) guided.path("result").path("problemProposals").get(0).path("facts"))
                 .addObject().put("text", TicketCreationTestBodies.FACT).putArray("knowledgeEvidenceIds");
-        var fact = (tools.jackson.databind.node.ObjectNode) guided.path("result").path("problemProposals").get(0).path("facts").get(0);
+        var fact = (ObjectNode) guided.path("result").path("problemProposals").get(0).path("facts").get(0);
         fact.putArray("sourceMessageIds").add(source.toString());
         when(client.snapshot(runId.toString())).thenReturn(guided);
         dispatcher.deliver(runId);
@@ -371,21 +384,21 @@ class InquiryAnswerFlowTest {
 
         // 이미 안내한 문서가 아닌 다른 승인 문서로 안내한다
         String otherText = "공통 로그인 화면에서 비밀번호 재설정 메뉴를 먼저 확인해 보세요.";
-        String digest = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
-                .digest(otherText.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(otherText.getBytes(StandardCharsets.UTF_8)));
         jdbc.update("INSERT INTO knowledge_document(id,title,document_type,it_system_id,access_level,data_split,review_status) VALUES (?,'가상 직원 가이드 2','EMPLOYEE_GUIDE',?,'EMPLOYEE','RAG','APPROVED')", otherDocument, systemId);
         jdbc.update("INSERT INTO knowledge_document_version(knowledge_document_id,version_no,content,content_digest,source_metadata,review_status) VALUES (?,1,?,?,?::jsonb,'APPROVED')", otherDocument, otherText, digest,
                 "{\"origin\":\"SYNTHETIC\",\"applicability\":\"가상 로그인 화면\",\"appliesToSystemVersion\":null}");
-        var next = (tools.jackson.databind.node.ObjectNode) firstSnapshot.deepCopy();
+        var next = (ObjectNode) firstSnapshot.deepCopy();
         next.put("runId", reanalysis.toString());
-        var result = (tools.jackson.databind.node.ObjectNode) next.path("result");
+        var result = (ObjectNode) next.path("result");
         result.put("runId", reanalysis.toString()).put("answer", otherText);
-        var guide = (tools.jackson.databind.node.ObjectNode) result.path("guide");
+        var guide = (ObjectNode) result.path("guide");
         guide.put("problemRef", problem.path("id").asString()).put("messageText", otherText);
         guide.putArray("evidenceIds").add(otherEvidence.toString());
-        ((tools.jackson.databind.node.ObjectNode) result.path("problemProposals").get(0)).put("problemRef", problem.path("id").asString());
+        ((ObjectNode) result.path("problemProposals").get(0)).put("problemRef", problem.path("id").asString());
         var evidence = result.putArray("evidence");
-        evidence.add(jsonMapper.valueToTree(new com.hihops.hops.ticket.dto.StandardRequestResponse.KnowledgeEvidenceResponse(
+        evidence.add(jsonMapper.valueToTree(new KnowledgeEvidenceResponse(
                 otherEvidence, otherDocument, 1, "GUIDE", "가상 직원 가이드 2", otherText, systemId, null, "가상 로그인 화면", "EMPLOYEE", "SYNTHETIC")));
         when(client.snapshot(reanalysis.toString())).thenReturn(next);
         dispatcher.deliver(reanalysis);
@@ -416,6 +429,9 @@ class InquiryAnswerFlowTest {
     void cleanup() {
         String mine = "SELECT id FROM inquiry WHERE requester_member_id IN (?, ?)";
         jdbc.update("UPDATE inquiry SET current_run_id = NULL WHERE requester_member_id IN (?, ?)", memberId, ownerId);
+        jdbc.update("DELETE FROM image_observation_response WHERE observation_id IN (SELECT id FROM image_observation WHERE inquiry_id IN (" + mine + "))", memberId, ownerId);
+        jdbc.update("DELETE FROM image_observation WHERE inquiry_id IN (" + mine + ")", memberId, ownerId);
+        jdbc.update("DELETE FROM image_asset WHERE owner_member_id IN (?, ?)", memberId, ownerId);
         jdbc.update("DELETE FROM ticket_assignment WHERE ticket_id IN (SELECT id FROM ticket WHERE inquiry_id IN (" + mine + "))", memberId, ownerId);
         jdbc.update("DELETE FROM ticket WHERE inquiry_id IN (" + mine + ")", memberId, ownerId);
         jdbc.update("DELETE FROM agent_ticket_request WHERE run_id IN (SELECT id FROM agent_run WHERE inquiry_id IN (" + mine + "))", memberId, ownerId);
@@ -432,6 +448,94 @@ class InquiryAnswerFlowTest {
         jdbc.update("DELETE FROM it_system WHERE id = ?", systemId);
         jdbc.update("DELETE FROM member WHERE id IN (?, ?)", memberId, ownerId);
         jdbc.update("DELETE FROM department WHERE id = ?", departmentId);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"valid", "wrong-source", "sensitive-result"})
+    void 이미지_관찰과_답변을_같은_거래에서_저장하거나_함께_거부한다(String scenario) throws Exception {
+        UUID inquiryId = createInquiry("결재 오류 화면을 확인해 주세요");
+        UUID runId = runOf(inquiryId);
+        UUID userMessage = jdbc.queryForObject("SELECT id FROM message WHERE inquiry_id=? AND sender_type='USER'", UUID.class, inquiryId);
+        UUID image = UUID.randomUUID();
+        UUID operation = UUID.randomUUID();
+        UUID problem = UUID.randomUUID();
+        jdbc.update("INSERT INTO inquiry_problem (id, inquiry_id, problem_no, title, problem_status) VALUES (?, ?, 1, '오류', 'CLARIFYING')", problem, inquiryId);
+        jdbc.update("INSERT INTO idempotency_key (actor_member_id, contract_version, http_method, request_path, idempotency_key, request_hash, operation_id, operation_state, expires_at) "
+                + "VALUES (?, 'test', 'POST', '/test/image', ?, ?, ?, 'PENDING', now() + interval '1 day')", memberId, operation.toString(), "a".repeat(64), operation);
+        InquiryImageFixtures.bound(jdbc, image, memberId, operation, "a".repeat(64), "b".repeat(64), 1, userMessage);
+        var input = (ObjectNode) jsonMapper.readTree(jdbc.queryForObject(
+                "SELECT input_snapshot::text FROM agent_run WHERE id=?", String.class, runId));
+        ((ObjectNode) input.path("messages").get(0)).putArray("imageAttachments")
+                .addObject().put("attachmentId", image.toString()).put("digest", "b".repeat(64));
+        input.putArray("problems").addObject().put("id", problem.toString());
+        jdbc.update("UPDATE agent_run SET input_snapshot=?::jsonb WHERE id=?", input.toString(), runId);
+        var snapshot = (ObjectNode) succeeded(runId, inquiryId, 1,
+                "sensitive-result".equals(scenario) ? "test@example.com" : ANSWER);
+        var result = (ObjectNode) snapshot.path("result");
+        var observation = result.putArray("imageObservations").addObject().put("observationRef", "obs-1")
+                .put("attachmentId", image.toString()).put("messageId", userMessage.toString())
+                .put("messageRevision", "wrong-source".equals(scenario) ? 2 : 1)
+                .put("problemRef", problem.toString()).put("text", "오류 화면이 보입니다");
+        observation.putNull("questionRef");
+        when(client.snapshot(runId.toString())).thenReturn(snapshot);
+
+        dispatcher.deliver(runId);
+
+        if ("valid".equals(scenario)) {
+            assertThat(jdbc.queryForObject("SELECT run_status FROM agent_run WHERE id=?", String.class, runId)).isEqualTo("SUCCEEDED");
+            assertThat(jdbc.queryForObject("SELECT observation_state FROM image_observation WHERE run_id=?", String.class, runId)).isEqualTo("UNCONFIRMED");
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM message WHERE inquiry_id=?", Integer.class, inquiryId)).isEqualTo(2);
+            assertThat(jsonMapper.readTree(jdbc.queryForObject("SELECT validation_result::text FROM agent_run WHERE id=?", String.class, runId))
+                    .path("applied").toString()).contains("imageObservations");
+        } else {
+            assertThat(jdbc.queryForObject("SELECT error_code FROM agent_run WHERE id=?", String.class, runId)).isEqualTo("INVALID_OUTPUT");
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM image_observation WHERE run_id=?", Integer.class, runId)).isZero();
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM message WHERE inquiry_id=?", Integer.class, inquiryId)).isEqualTo(1);
+            assertThat(jdbc.queryForObject("SELECT result IS NULL FROM agent_run WHERE id=?", Boolean.class, runId)).isTrue();
+        }
+    }
+
+    @Test
+    void 첫_문의의_새_문제와_질문에_연결된_이미지_관찰을_실제_ID로_저장한다() throws Exception {
+        UUID inquiryId = createInquiry("결재 오류 화면을 확인해 주세요");
+        UUID runId = runOf(inquiryId);
+        UUID userMessage = jdbc.queryForObject("SELECT id FROM message WHERE inquiry_id=? AND sender_type='USER'", UUID.class, inquiryId);
+        UUID image = UUID.randomUUID();
+        UUID operation = UUID.randomUUID();
+        jdbc.update("INSERT INTO idempotency_key (actor_member_id, contract_version, http_method, request_path, idempotency_key, request_hash, operation_id, operation_state, expires_at) "
+                + "VALUES (?, 'test', 'POST', '/test/image', ?, ?, ?, 'PENDING', now() + interval '1 day')", memberId, operation.toString(), "a".repeat(64), operation);
+        InquiryImageFixtures.bound(jdbc, image, memberId, operation, "a".repeat(64), "b".repeat(64), 1, userMessage);
+        var input = (ObjectNode) jsonMapper.readTree(jdbc.queryForObject(
+                "SELECT input_snapshot::text FROM agent_run WHERE id=?", String.class, runId));
+        ((ObjectNode) input.path("messages").get(0)).putArray("imageAttachments")
+                .addObject().put("attachmentId", image.toString()).put("digest", "b".repeat(64));
+        jdbc.update("UPDATE agent_run SET input_snapshot=?::jsonb WHERE id=?", input.toString(), runId);
+        String question = "어느 화면인가요?\n\n화면에 ‘오류 안내’가 보이나요?";
+        var snapshot = (ObjectNode) succeeded(runId, inquiryId, 1, question);
+        var result = (ObjectNode) snapshot.path("result");
+        var proposal = result.putArray("problemProposals").addObject().put("problemRef", "new:one")
+                .put("summary", "결재 오류").put("intent", "OBSERVED_SYMPTOM").put("processingType", "INVESTIGATION")
+                .put("reportedSystemCandidateId", systemId.toString());
+        proposal.putArray("facts").addObject().put("text", "결재 오류 화면").putArray("sourceMessageIds").add(userMessage.toString());
+        ((ObjectNode) proposal.path("facts").get(0)).putArray("knowledgeEvidenceIds");
+        proposal.putArray("assumptions"); proposal.putArray("unknowns");
+        proposal.set("details", jsonMapper.valueToTree(new RequestDetailsResponse(
+                null, null, null, null, null, null, null, null, List.of())));
+        result.putArray("questions").addObject().put("problemRef", "new:one").put("bundleRef", "first-question")
+                .put("text", question).putArray("requestedFields").add("taskOrScreen");
+        result.putArray("imageObservations").addObject().put("observationRef", "img-" + image)
+                .put("attachmentId", image.toString()).put("messageId", userMessage.toString()).put("messageRevision", 1)
+                .put("problemRef", "new:one").put("text", "오류 안내").put("questionRef", "first-question");
+        when(client.snapshot(runId.toString())).thenReturn(snapshot);
+
+        dispatcher.deliver(runId);
+
+        assertThat(jdbc.queryForObject("SELECT run_status FROM agent_run WHERE id=?", String.class, runId)).isEqualTo("SUCCEEDED");
+        UUID problem = jdbc.queryForObject("SELECT id FROM inquiry_problem WHERE inquiry_id=?", UUID.class, inquiryId);
+        assertThat(jdbc.queryForObject("SELECT clarify_count FROM inquiry_problem WHERE id=?", Integer.class, problem)).isEqualTo(1);
+        assertThat(jdbc.queryForMap("SELECT problem_id, observation_state, question_bundle_ref FROM image_observation WHERE run_id=?", runId))
+                .containsEntry("problem_id", problem).containsEntry("observation_state", "UNCONFIRMED")
+                .containsEntry("question_bundle_ref", "first-question");
     }
 
     @Test
@@ -636,6 +740,6 @@ class InquiryAnswerFlowTest {
         return request.with(jwt().jwt(token -> token.subject(actorId.toString())
                 .claim("departmentId", departmentId.toString()).claim("roles", List.of()).claim("policyRevision", 1)
                 .claim("primarySystemIds", actorId.equals(ownerId) ? List.of(systemId.toString()) : List.of())
-                .expiresAt(java.time.Instant.now().plusSeconds(600))));
+                .expiresAt(Instant.now().plusSeconds(600))));
     }
 }

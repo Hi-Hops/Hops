@@ -162,7 +162,8 @@ public class CaseQueryService {
                 resolved.getVerificationResult(), resolved.getApplicability(), limitations(facts.path("limitations")),
                 resolved.getAppliedVersion(), accessScope(resolved), origin(resolved),
                 confirmation.confirmationOrigin(), data.list(facts.path("sourceMessageIds"), UUID.class),
-                resolved.getCreatedAt());
+                resolved.getCreatedAt(), facts.path("sourceImageObservationIds").isMissingNode() ? List.of()
+                    : data.list(facts.path("sourceImageObservationIds"), UUID.class));
     }
 
     /** 승인됐고 같은 버전의 Vector·Neo4j 반영이 모두 성공한 경우만 공개다. 조회자는 이미 해당 시스템 주담당자로 확인했다. */

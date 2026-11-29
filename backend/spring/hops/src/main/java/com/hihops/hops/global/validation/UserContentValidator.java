@@ -14,13 +14,20 @@ import jakarta.validation.ConstraintValidatorContext;
 public class UserContentValidator implements ConstraintValidator<UserContent, String> {
 
     static final int MAX_CODE_POINTS = 4000;
+    private boolean allowEmpty;
+
+    @Override
+    public void initialize(UserContent constraint) {
+        allowEmpty = constraint.allowEmpty();
+    }
 
     @Override
     public boolean isValid(String value, ConstraintValidatorContext context) {
         if (value == null) {
             return true;
         }
-        if (value.isEmpty() || value.indexOf('\u0000') >= 0 || hasLoneSurrogate(value)) {
+        if (value.isEmpty()) return allowEmpty;
+        if (value.indexOf('\u0000') >= 0 || hasLoneSurrogate(value)) {
             return false;
         }
         return value.codePointCount(0, value.length()) <= MAX_CODE_POINTS

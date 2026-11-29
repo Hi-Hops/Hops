@@ -1,7 +1,7 @@
 package com.hihops.hops.ticket.service;
 
-import java.util.List;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
@@ -20,6 +20,8 @@ import com.hihops.hops.ticket.dto.CaseGenerationResponse;
 import com.hihops.hops.ticket.dto.ResolutionRequestResponse;
 import com.hihops.hops.ticket.repository.TicketEventRepository;
 import com.hihops.hops.ticket.repository.TicketProgressQueryRepository;
+
+import tools.jackson.databind.JsonNode;
 
 import lombok.RequiredArgsConstructor;
 
@@ -134,7 +136,7 @@ public class TicketProgressReader {
         return new CaseGenerationResponse(run.getId(), run.getTriggerWorkLog().getId(), state, caseId, error);
     }
 
-    private boolean noReusableCase(AgentRun run, tools.jackson.databind.JsonNode validation) {
+    private boolean noReusableCase(AgentRun run, JsonNode validation) {
         if (validation == null) return false;
         if ("NO_REUSABLE_CASE".equals(validation.path("caseGenerationState").asString())) return true;
         // 별도 사례 저장 흐름은 적용 여부와 저장 자원 목록을 기록한다. 빈 자원만으로 성공을 추측하지 않는다.

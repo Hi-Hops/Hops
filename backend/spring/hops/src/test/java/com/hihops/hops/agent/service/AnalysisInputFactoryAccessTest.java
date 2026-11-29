@@ -14,6 +14,9 @@ import com.hihops.hops.agent.dto.AiRunRequest.AccessContext;
 import com.hihops.hops.agent.dto.AiRunRequest.ExecutionLimits;
 import com.hihops.hops.agent.service.AnalysisRunProperties.InternalJudgement;
 import com.hihops.hops.inquiry.domain.Inquiry;
+import com.hihops.hops.inquiry.repository.InquiryProblemRepository;
+import com.hihops.hops.itsystem.dto.SupportedSystemResponse;
+import com.hihops.hops.itsystem.dto.SystemCode;
 import com.hihops.hops.user.domain.Member;
 
 import tools.jackson.databind.JsonNode;
@@ -32,7 +35,8 @@ class AnalysisInputFactoryAccessTest {
         var properties = new AnalysisRunProperties(Duration.ofSeconds(60), new ExecutionLimits(8, 60000, 12000, 10, 2),
                 "pending", "pending", "hops-system-1", new InternalJudgement(internalJudgement, internalJudgement ? "TEST-REVIEW" : ""));
         return new AnalysisInputFactory(properties, mapper,
-                mock(com.hihops.hops.inquiry.repository.InquiryProblemRepository.class));
+                mock(InquiryProblemRepository.class),
+                mock(ImageRunReferences.class), mock(ImageInputProvenanceGuard.class), mock(ImageObservationInputs.class));
     }
 
     private AccessContext access(boolean internalJudgement) {
@@ -41,8 +45,8 @@ class AnalysisInputFactoryAccessTest {
         when(requester.getId()).thenReturn(requesterId);
         when(requester.getPolicyRevision()).thenReturn(3);
         when(inquiry.getRequester()).thenReturn(requester);
-        var systems = List.of(new com.hihops.hops.itsystem.dto.SupportedSystemResponse(systemId,
-                com.hihops.hops.itsystem.dto.SystemCode.COMMON_LOGIN, "공통 로그인", List.of()));
+        var systems = List.of(new SupportedSystemResponse(systemId,
+                SystemCode.COMMON_LOGIN, "공통 로그인", List.of()));
         return factory(internalJudgement).accessOf(inquiry, systems);
     }
 

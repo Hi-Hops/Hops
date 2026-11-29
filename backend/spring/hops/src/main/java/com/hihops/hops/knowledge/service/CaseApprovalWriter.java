@@ -106,6 +106,9 @@ class CaseApprovalWriter {
         body.put("origin", CaseQueryService.origin(resolved));
         body.put("confirmationOrigin", confirmation.confirmationOrigin());
         body.set("sourceMessageIds", facts.path("sourceMessageIds"));
+        if (facts.path("sourceImageObservationIds").isArray() && !facts.path("sourceImageObservationIds").isEmpty()) {
+            body.set("sourceImageObservationIds", facts.path("sourceImageObservationIds"));
+        }
         body.set("entityLinks", relations);
         body.put("systemId", resolved.getItSystem().getId().toString());
         body.put("confirmedCause", resolved.getConfirmedCause());

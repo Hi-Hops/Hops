@@ -1,20 +1,28 @@
 package com.hihops.hops.agent.service;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Component;
 
 import com.hihops.hops.agent.domain.AgentRun;
-import com.hihops.hops.agent.dto.AiRunRequest;
 import com.hihops.hops.agent.dto.AiRunRequest.AccessContext;
+import com.hihops.hops.agent.dto.AiRunRequest.ImageRef;
 import com.hihops.hops.agent.dto.AiRunRequest.InputMessage;
+import com.hihops.hops.agent.dto.AiRunRequest;
+import com.hihops.hops.global.exception.BusinessException;
+import com.hihops.hops.global.exception.ErrorCode;
 import com.hihops.hops.inquiry.domain.Inquiry;
 import com.hihops.hops.inquiry.domain.Message;
 import com.hihops.hops.inquiry.domain.MessagePayload;
@@ -47,6 +55,9 @@ public class AnalysisInputFactory {
     private final AnalysisRunProperties properties;
     private final JsonMapper jsonMapper;
     private final InquiryProblemRepository inquiryProblems;
+    private final ImageRunReferences imageReferences;
+    private final ImageInputProvenanceGuard imageProvenance;
+    private final ImageObservationInputs observations;
 
     /**
      * @param run              저장해서 ID가 정해진 대기 실행
@@ -58,15 +69,45 @@ public class AnalysisInputFactory {
      */
     public String snapshot(AgentRun run, Inquiry inquiry, List<Message> messages, InputProblemReader.ProblemInputs problems,
             List<UUID> targetProblemIds, List<SupportedSystemResponse> systems, Instant now) {
+        return snapshot(run, inquiry, messages, problems, targetProblemIds, systems, now, null);
+    }
+
+    /** 사용자가 지정한 한 이미지의 재분석 입력만 만든다. */
+    public String snapshotForImage(AgentRun run, Inquiry inquiry, List<Message> messages, InputProblemReader.ProblemInputs problems,
+            List<UUID> targetProblemIds, List<SupportedSystemResponse> systems, Instant now, UUID attachmentId) {
+        return snapshot(run, inquiry, messages, problems, targetProblemIds, systems, now, Set.of(attachmentId));
+    }
+
+    private String snapshot(AgentRun run, Inquiry inquiry, List<Message> messages, InputProblemReader.ProblemInputs problems,
+            List<UUID> targetProblemIds, List<SupportedSystemResponse> systems, Instant now, @Nullable Set<UUID> onlyImages) {
         AccessContext access = accessOf(inquiry, systems);
+        Map<UUID, List<ImageRef>> images = imageReferences.forMessages(inquiry.getRequester().getId(), messages,
+                problems.problems().stream().map(AiRunRequest.InputProblem::id).toList(), targetProblemIds, onlyImages);
         ExcludedScope excluded = excludedScope(inquiry);
         UUID triggerId = run.getTriggerMessage().getId();
-        List<InputMessage> history = projectHistory(messages.stream().map(this::input), triggerId, excluded);
+        var safeMessages = imageProvenance.safeHistory(messages);
+        List<InputMessage> history = projectHistory(
+                safeMessages.stream().map(message -> input(message, images.get(message.getId()),
+                        systems.stream().map(SupportedSystemResponse::id).collect(Collectors.toSet()))), triggerId, excluded);
+        long imageCount = history.stream().filter(message -> message.imageAttachments() != null)
+                .flatMap(message -> message.imageAttachments().stream()).count();
+        if (onlyImages != null && imageCount != onlyImages.size()) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "선택한 이미지의 분석 대상을 확인할 수 없습니다.");
+        }
+        var observationContext = observations.owned(inquiry.getId(), inquiry.getRequester().getId(),
+                problems.problems().stream().map(AiRunRequest.InputProblem::id)
+                    .toList(), history);
+        String publicationPolicy = imageCount > 0 || !observationContext.isEmpty() || safeMessages.size() < messages.size()
+                || observations.requiresPublication(inquiry.getId(), inquiry.getRequester().getId()) ? "CONFIRMED_IMAGE_V1" : null;
+        if (publicationPolicy != null) {
+            var originals = safeMessages.stream().collect(Collectors.toMap(Message::getId, message -> message));
+            history = history.stream().map(message -> withPublicationSpans(message, originals.get(message.id()))).toList();
+        }
         AiRunRequest request = new AiRunRequest(CONTRACT_VERSION, run.getId(), "INQUIRY_ANALYSIS", inquiry.getId(),
                 run.getInputVersion(), UUID.randomUUID(), List.copyOf(targetProblemIds),
                 history, problems.problems(), systems, access,
                 problems.existingWorkItems(), null,
-                AiRunRequest.time(now.plus(properties.deadline())), properties.limits());
+                AiRunRequest.time(now.plus(properties.deadline())), properties.limits(), observationContext, publicationPolicy);
         return jsonMapper.writeValueAsString(request);
     }
 
@@ -80,6 +121,7 @@ public class AnalysisInputFactory {
     public String retrySnapshot(AgentRun failed, AgentRun run, Inquiry inquiry, List<SupportedSystemResponse> systems,
             Instant now) {
         ObjectNode request = (ObjectNode) jsonMapper.readTree(failed.getInputSnapshot());
+        imageProvenance.requireRetrySafe(request, inquiry.getId());
         request.put("runId", run.getId().toString());
         request.put("answerMessageId", UUID.randomUUID().toString());
         request.put("expiresAt", AiRunRequest.time(now.plus(properties.deadline())));
@@ -147,7 +189,8 @@ public class AnalysisInputFactory {
             ExcludedScope excluded) {
         return messages.filter(message -> message.id().equals(triggerId) || !excluded.contains(message))
                 .map(message -> projectMessage(message, excluded.problemIds()))
-                .filter(message -> !message.content().isBlank()).toList();
+                .filter(message -> !message.content().isBlank()
+                        || (message.imageAttachments() != null && !message.imageAttachments().isEmpty())).toList();
     }
 
     private static InputMessage projectMessage(InputMessage message, Set<UUID> excluded) {
@@ -159,7 +202,8 @@ public class AnalysisInputFactory {
                     .collect(Collectors.joining("\n\n"));
         }
         return new InputMessage(message.id(), message.revision(), message.sequenceNo(), message.sender(), content,
-                message.problemIds().stream().filter(id -> !excluded.contains(id)).toList(), message.createdAt());
+                message.problemIds().stream().filter(id -> !excluded.contains(id)).toList(), message.createdAt(),
+                message.imageAttachments(), List.of(), message.reportedSystemId());
     }
 
     AccessContext accessOf(Inquiry inquiry, List<SupportedSystemResponse> systems) {
@@ -171,10 +215,48 @@ public class AnalysisInputFactory {
     }
 
     // 문제 연결은 서버가 확인해 payload.problemLinks에 둔 값이다 (docs/DATA.md 11.3)
-    private InputMessage input(Message message) {
+    private InputMessage input(Message message, List<ImageRef> images, Set<UUID> supported) {
         List<UUID> problemIds = jsonMapper.readValue(message.getPayload(), MessagePayload.class)
                 .problemIds(message.getRevision());
+        UUID selected = null;
+        var raw = jsonMapper.readTree(message.getPayload()).path("reportedSystemId");
+        if (message.getSenderType() == SenderType.USER && message.getRevision() == 1 && raw.isString()) {
+            UUID candidate = UUID.fromString(raw.asString());
+            if (supported.contains(candidate)) selected = candidate;
+        }
         return new InputMessage(message.getId(), message.getRevision(), message.getSequenceNo(), message.getSenderType(),
-                message.getContent(), problemIds, AiRunRequest.time(message.getCreatedAt()));
+                message.getContent(), problemIds, AiRunRequest.time(message.getCreatedAt()), images, List.of(), selected);
+    }
+
+    private InputMessage withPublicationSpans(InputMessage input, Message original) {
+        if (input.sender() != SenderType.USER) return input;
+        var groups = new LinkedHashMap<UUID, List<AiRunRequest.SourceSpan>>();
+        for (var link : jsonMapper.readTree(original.getPayload()).path("problemLinks")) {
+            if (!link.path("revision").isIntegralNumber() || link.path("revision").asInt(-1) != input.revision()) continue;
+            UUID problem = UUID.fromString(link.path("problemId").asString());
+            if (!input.problemIds().contains(problem)) continue;
+            var spans = groups.computeIfAbsent(problem, ignored -> new ArrayList<>());
+            for (var span : link.path("spans")) {
+                int start = span.path("start").asInt(-1), end = span.path("end").asInt(-1);
+                if (!span.path("start").isIntegralNumber() || !span.path("end").isIntegralNumber()
+                        || start < 0 || start >= end || end > input.content().codePointCount(0, input.content().length())) {
+                    throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "문제별 원문 구간을 확인할 수 없습니다.");
+                }
+                spans.add(new AiRunRequest.SourceSpan(start, end));
+            }
+        }
+        var scopes = new ArrayList<AiRunRequest.ProblemSpans>();
+        for (var entry : groups.entrySet()) {
+            if (entry.getValue().isEmpty()) continue;
+            var spans = entry.getValue().stream().sorted(Comparator.comparingInt(AiRunRequest.SourceSpan::start)).toList();
+            int previous = -1;
+            for (var span : spans) {
+                if (span.start() < previous || spans.size() > 20) throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE);
+                previous = span.end();
+            }
+            scopes.add(new AiRunRequest.ProblemSpans(entry.getKey(), spans));
+        }
+        return new InputMessage(input.id(), input.revision(), input.sequenceNo(), input.sender(), input.content(),
+                input.problemIds(), input.createdAt(), input.imageAttachments(), scopes, input.reportedSystemId());
     }
 }

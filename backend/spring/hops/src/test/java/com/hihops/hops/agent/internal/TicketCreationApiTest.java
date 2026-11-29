@@ -1,18 +1,23 @@
 package com.hihops.hops.agent.internal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,22 +28,27 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 import com.hihops.hops.agent.service.InputProblemReader;
 import com.hihops.hops.inquiry.repository.InquiryRepository;
-import org.springframework.transaction.support.TransactionTemplate;
+import com.hihops.hops.knowledge.service.QueryEmbedding;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /** 실제 PostgreSQL commit·행 잠금·HTTP 서비스 인증 검사. 실제 AI 호출은 하지 않는다. */
 @SpringBootTest(properties = "SPRING_SERVICE_TOKEN=" + TicketCreationApiTest.TOKEN)
 @AutoConfigureMockMvc
 @ActiveProfiles({"db", "test"})
 class TicketCreationApiTest {
+    @MockitoBean
+    QueryEmbedding embedding;
     static final String TOKEN = "dGVzdC10b2tlbi1mb3ItdGlja2V0LWNyZWF0aW9uLWFwaQ";
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
@@ -129,8 +139,8 @@ class TicketCreationApiTest {
         var data = mapper.valueToTree(body("new:explicit-feature"));
         var facts = List.of(Map.of("text", "하려던 업무·화면: 로그인", "sourceMessageIds", List.of(message),
                 "knowledgeEvidenceIds", List.of()));
-        ((tools.jackson.databind.node.ObjectNode)data.path("problem")).set("facts", mapper.valueToTree(facts));
-        ((tools.jackson.databind.node.ObjectNode)data.path("proposal").path("standardRequestSnapshot"))
+        ((ObjectNode)data.path("problem")).set("facts", mapper.valueToTree(facts));
+        ((ObjectNode)data.path("proposal").path("standardRequestSnapshot"))
                 .set("confirmedFacts", mapper.valueToTree(facts));
         mvc.perform(post(path()).header("Authorization", "Bearer " + TOKEN).contentType(MediaType.APPLICATION_JSON)
                 .content(data.toString())).andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("STORED"));
@@ -215,6 +225,68 @@ class TicketCreationApiTest {
                 .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(Map.of("inquiryVersion", 1, "expectedAttempt", attempt))));
     }
 
+    private void imageInput() {
+        String images = mapper.writeValueAsString(List.of(Map.of("attachmentId", UUID.randomUUID(), "digest", "a".repeat(64))));
+        jdbc.update("UPDATE agent_run SET input_snapshot=jsonb_set(input_snapshot, '{messages,0,imageAttachments}', ?::jsonb, true) WHERE id=?",
+                images, run);
+    }
+
+    @Test
+    void 이미지_영향_문의는_분석_정본을_보존하고_검증된_공개본만_티켓에_전달한다() throws Exception {
+        jdbc.update("UPDATE agent_run SET input_snapshot=jsonb_set(input_snapshot,'{publicationPolicy}',to_jsonb('CONFIRMED_IMAGE_V1'::text)) WHERE id=?", run);
+        var data = (ObjectNode) mapper.valueToTree(body("new:public"));
+        String quote = "공통 로그인에서 오류가 납니다";
+        var snapshot = (ObjectNode) data.path("proposal").path("standardRequestSnapshot");
+        snapshot.put("summary", quote);
+        snapshot.set("confirmedFacts", mapper.valueToTree(List.of(Map.of("text", quote, "sourceMessageIds", List.of(message), "knowledgeEvidenceIds", List.of()))));
+        snapshot.set("unknowns", mapper.valueToTree(List.of(ImagePublicationBoundary.UNKNOWN)));
+        ((ObjectNode) snapshot.path("details")).putNull("actualBehavior");
+        ((ObjectNode) data.path("proposal")).put("title", quote);
+        var command = mapper.convertValue(data, TicketCreationCommand.class);
+        var result = mapper.readTree(create(mapper.convertValue(data, LinkedHashMap.class)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.outcome").value("STORED")).andReturn().getResponse().getContentAsString());
+        var saved = jdbc.queryForMap("SELECT summary, type_detail::text, publication_snapshot::text FROM standard_request WHERE agent_run_id=?", run);
+        assertThat(saved.get("summary")).isEqualTo(command.problem().summary());
+        assertThat(mapper.readTree((String) saved.get("type_detail")).path("actualBehavior").asString()).isEqualTo("로그인 오류");
+        assertThat(mapper.readTree((String) saved.get("publication_snapshot")).path("summary").asString()).isEqualTo(quote);
+        mvc.perform(get("/api/v2/tickets/{id}", result.path("ticketId").asString()).with(jwt().jwt(t -> t.subject(owner.toString())
+                .claim("policyRevision", 1).claim("departmentId", department.toString()).claim("roles", List.of())
+                .claim("primarySystemIds", List.of(system.toString())).expiresAt(Instant.now().plusSeconds(60)))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.standardRequest.summary").value(quote))
+                .andExpect(jsonPath("$.standardRequest.details.actualBehavior").isEmpty());
+        jdbc.update("UPDATE it_system SET primary_owner_member_id=? WHERE id=?", member, system);
+        var selfToken = jwt().jwt(t -> t.subject(member.toString()).claim("policyRevision", 1)
+                .claim("departmentId", department.toString()).claim("roles", List.of())
+                .claim("primarySystemIds", List.of(system.toString())).expiresAt(Instant.now().plusSeconds(60)));
+        when(embedding.embed(anyString()))
+                .thenReturn("[" + String.join(",", Collections.nCopies(1536, "0.1")) + "]");
+        var assistance = mvc.perform(get("/api/v2/tickets/{id}/assistance", result.path("ticketId").asString()).with(selfToken))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(assistance).doesNotContain("로그인 오류 조사", "사용자가 로그인 오류를 보고함");
+    }
+
+    @Test
+    void 이미지_입력의_공개본을_검증하지_못하면_업무를_생성하지_않는다() throws Exception {
+        imageInput();
+        create(body("new:1")).andExpect(status().isBadRequest());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM inquiry_problem WHERE inquiry_id=?", Integer.class, inquiry)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM agent_ticket_request WHERE run_id=?", Integer.class, run)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ticket WHERE inquiry_id=?", Integer.class, inquiry)).isZero();
+    }
+
+    @Test
+    void 이미지_입력_실행은_기존_저장_결과를_읽을_수_있지만_생성을_재시도하지_않는다() throws Exception {
+        jdbc.update("UPDATE member SET deleted_at=now() WHERE id=?", owner);
+        create(body("new:1")).andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("NOT_CREATED"));
+        imageInput();
+        jdbc.update("UPDATE member SET deleted_at=NULL WHERE id=?", owner);
+        mvc.perform(get(path()+"/new:1").header("Authorization", "Bearer " + TOKEN))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.attempt").value(1));
+        retry(1).andExpect(status().isBadRequest());
+        assertThat(jdbc.queryForObject("SELECT attempt FROM agent_ticket_request WHERE run_id=? AND problem_ref='new:1'", Integer.class, run)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ticket WHERE inquiry_id=?", Integer.class, inquiry)).isZero();
+    }
+
     @Test
     void 최대_세번까지만_생성을_시도한다() throws Exception {
         jdbc.update("UPDATE member SET deleted_at=now() WHERE id=?", owner);
@@ -227,7 +299,7 @@ class TicketCreationApiTest {
     @Test
     void 동시_생성요청도_티켓을_하나만_만든다() throws Exception {
         try (var pool = Executors.newFixedThreadPool(2)) {
-            var jobs = new ArrayList<java.util.concurrent.Future<JsonNode>>();
+            var jobs = new ArrayList<Future<JsonNode>>();
             for (int n=0; n<2; n++) jobs.add(pool.submit(() -> stored("new:1")));
             assertThat(jobs.get(0).get().get("ticketId")).isEqualTo(jobs.get(1).get().get("ticketId"));
         }

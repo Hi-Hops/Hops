@@ -22,5 +22,6 @@ import jakarta.validation.constraints.NotNull;
  */
 public record MessageReviseCommand(@NotNull UUID requestId,
         @NotNull @Min(1) @Max(Integer.MAX_VALUE) Integer expectedInquiryVersion,
-        @NotNull @Min(1) @Max(Integer.MAX_VALUE) Integer expectedMessageRevision, @NotNull @UserContent String content) {
+        @NotNull @Min(1) @Max(Integer.MAX_VALUE) Integer expectedMessageRevision,
+        @NotNull @UserContent(allowEmpty = true) String content) {
 }

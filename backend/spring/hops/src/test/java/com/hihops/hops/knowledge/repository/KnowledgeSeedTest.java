@@ -134,7 +134,7 @@ class KnowledgeSeedTest {
         // R__ 파일은 이름 순으로 실행된다: department_member → it_system → knowledge.
         // 본문은 $kb$ 인용 안에 세미콜론을 포함하므로 문장을 나누지 않고 서버에 통째로 보낸다(Flyway도 같은 인용을 인식한다).
         for (String file : List.of("R__seed_dev_department_member.sql", "R__seed_dev_it_system.sql", "R__seed_dev_knowledge.sql")) {
-            jdbc.execute(new ClassPathResource("db/seed/" + file).getContentAsString(StandardCharsets.UTF_8).replace("\r\n", "\n"));
+            jdbc.execute(new ClassPathResource("db/seed/" + file).getContentAsString(StandardCharsets.UTF_8));
         }
     }
 }

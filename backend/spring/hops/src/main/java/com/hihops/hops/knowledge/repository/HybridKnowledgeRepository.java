@@ -1,5 +1,6 @@
 package com.hihops.hops.knowledge.repository;
 
+import java.sql.Types;
 import java.util.List;
 import java.util.UUID;
 
@@ -54,6 +55,7 @@ public class HybridKnowledgeRepository {
                           WHERE CAST(rc.id AS text) = v.source_metadata ->> 'caseId'
                             AND CAST(rc.version_no AS text) = v.source_metadata ->> 'caseVersion'
                             AND rc.case_status = 'APPROVED' AND rc.deleted_at IS NULL
+                            AND hops_case_image_sources_current(rc.id)
                             AND rc.approved_at IS NOT NULL AND rc.approved_by_member_id IS NOT NULL
                             AND rc.it_system_id = d.it_system_id AND rc.access_level = d.access_level
                             AND t.deleted_at IS NULL AND t.ticket_status = 'RESOLVED' AND t.resolved_at IS NOT NULL
@@ -117,7 +119,7 @@ public class HybridKnowledgeRepository {
                 .addValue("required", tokens.size() >= 3 ? 2 : 1)
                 .addValue("mode", mode)
                 .addValue("minSimilarity", minSimilarity)
-                .addValue("vector", vector, java.sql.Types.VARCHAR);
+                .addValue("vector", vector, Types.VARCHAR);
         return jdbc.query(sql, params, (rs, row) -> new RankedChunk(rs.getObject("version_id", UUID.class),
                 rs.getString("content"), rs.getString("content_digest"), rs.getString("chunk_digest"),
                 rs.getDouble("score"), rs.getObject("keyword_rank", Integer.class),

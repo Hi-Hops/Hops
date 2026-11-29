@@ -29,6 +29,8 @@ public class TicketStoredData {
         }
     }
 
+    public String json(Object value) { return mapper.writeValueAsString(value); }
+
     public <T> T value(JsonNode node, Class<T> type) {
         try {
             return mapper.treeToValue(node, type);

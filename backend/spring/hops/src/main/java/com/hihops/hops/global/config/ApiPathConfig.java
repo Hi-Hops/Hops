@@ -25,6 +25,7 @@ public class ApiPathConfig implements WebMvcConfigurer {
     public void configurePathMatch(PathMatchConfigurer configurer) {
         configurer.addPathPrefix(PREFIX, HandlerTypePredicate.forBasePackage("com.hihops.hops")
                 .and(HandlerTypePredicate.forAnnotation(RestController.class))
-                .and(type -> !type.getPackageName().startsWith("com.hihops.hops.agent.internal")));
+                .and(type -> !type.getPackageName().startsWith("com.hihops.hops.agent.internal")
+                        && !type.getPackageName().startsWith("com.hihops.hops.image.controller.internal")));
     }
 }

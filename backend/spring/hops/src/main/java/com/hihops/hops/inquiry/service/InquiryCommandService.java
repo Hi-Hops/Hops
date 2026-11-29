@@ -49,8 +49,8 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>AI 서버 전달은 commit 뒤 {@link AgentRunQueued} 이벤트를 받는 쪽이 맡는다. 이 서비스는 AI를 부르지 않는다.
  * 첫 메시지 저장은 {@link MessageStoredEvent}로 문의 구독(SSE)에 commit 뒤 알린다.
  *
- * <p>reportedSystemId: 사용자가 고른 시스템은 첫 메시지 payload에만 남긴다. AiRunRequest에는 이 값을 담을 필드가 없고(InputProblem에만 있다),
- * 첫 분석에는 아직 문제가 없어 AI에 전달하지 않는다. 전달 방식은 계약 합의 뒤 정한다.
+ * <p>reportedSystemId: 사용자가 고른 시스템을 첫 메시지 payload에 보존한다.
+ * AnalysisInputFactory는 현재 지원하는 시스템 선택을 최초 USER 메시지의 가산 필드로 전달한다.
  */
 @Service
 @RequiredArgsConstructor
@@ -59,6 +59,7 @@ public class InquiryCommandService {
     private static final int MAX_TITLE_CODE_POINTS = 200; // inquiry.title VARCHAR(200)
 
     private final IdempotencyService idempotencyService;
+    private final AttachmentBindingService attachmentBindingService;
     private final InquiryRepository inquiryRepository;
     private final MessageRepository messageRepository;
     private final AgentRunRepository agentRunRepository;
@@ -71,16 +72,17 @@ public class InquiryCommandService {
     private final ApplicationEventPublisher eventPublisher;
     private final JsonMapper jsonMapper;
     private final Clock clock;
+    private final ImageDisclosureIntents imageDisclosure;
 
     /** 트랜잭션 밖(Controller)에서 부른다. */
     public CommandResult create(IdempotentRequest request, InquiryCreateCommand command) {
         InquiryCreateCommand masked = new InquiryCreateCommand(command.requestId(),
-                SensitiveTextMasker.mask(command.content()), command.reportedSystemId());
+                SensitiveTextMasker.mask(command.content()), command.reportedSystemId(), command.attachmentIds(), command.discloseAttachmentIds());
         return idempotencyService.execute(request,
-                operationId -> new ResourceRef(ResourceType.INQUIRY, createInquiry(request.actorId(), masked)));
+                operationId -> new ResourceRef(ResourceType.INQUIRY, createInquiry(request.actorId(), masked, operationId)));
     }
 
-    private UUID createInquiry(UUID requesterId, InquiryCreateCommand command) {
+    private UUID createInquiry(UUID requesterId, InquiryCreateCommand command, UUID operationId) {
         Member requester = memberRepository.findById(requesterId)
                 .filter(member -> !member.isDeleted())
                 .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHENTICATED));
@@ -96,6 +98,8 @@ public class InquiryCommandService {
         Message first = messageRepository.saveAndFlush(new Message(inquiry, 1, SenderType.USER, command.content(),
                 UserMessagePayload.json(jsonMapper, command.requestId(), reportedSystemId, List.of(), command.content()),
                 MessageStatus.COMPLETED));
+        attachmentBindingService.bind(requesterId, first.getId(), command.attachmentIds());
+        imageDisclosure.remember(requesterId, first.getId(), operationId, command.attachmentIds(), command.discloseAttachmentIds());
         // runId는 저장할 때 정해지므로 빈 입력으로 먼저 저장하고, 같은 거래 안에서 입력을 고정한다
         AgentRun run = agentRunRepository.saveAndFlush(new AgentRun(inquiry, first, inquiry.getVersion(), "{}",
                 runProperties.modelVersion(), runProperties.promptVersion(), runProperties.schemaVersion()));
@@ -113,6 +117,7 @@ public class InquiryCommandService {
      * 원문은 메시지에 그대로 남으므로 제목만 다듬는다.
      */
     static String titleOf(String content) {
+        if (content.isEmpty()) return "이미지 문의";
         StringBuilder title = new StringBuilder();
         boolean pendingSpace = false;
         int codePoints = 0;

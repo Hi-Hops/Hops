@@ -44,6 +44,7 @@ public interface KnowledgeDocumentVersionRepository extends JpaRepository<Knowle
                 WHERE CAST(c.id AS text)=v.source_metadata ->> 'caseId'
                 AND CAST(c.version_no AS text)=v.source_metadata ->> 'caseVersion'
                 AND c.deleted_at IS NULL AND c.case_status='APPROVED'
+                AND hops_case_image_sources_current(c.id)
                 AND c.it_system_id=d.it_system_id AND c.access_level=d.access_level
                 AND c.approved_by_member_id IS NOT NULL AND c.approved_at IS NOT NULL
                 AND (NOT :requireIndexed OR (c.vector_status='SUCCEEDED' AND c.graph_status='SUCCEEDED'))

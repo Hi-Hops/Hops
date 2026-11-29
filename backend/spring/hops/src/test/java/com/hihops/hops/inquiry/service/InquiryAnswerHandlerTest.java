@@ -3,14 +3,16 @@ package com.hihops.hops.inquiry.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +23,7 @@ import com.hihops.hops.agent.domain.AgentRun;
 import com.hihops.hops.agent.domain.AgentTask;
 import com.hihops.hops.agent.service.AgentResultRejectedException;
 import com.hihops.hops.inquiry.domain.Inquiry;
+import com.hihops.hops.inquiry.repository.InquiryProblemRepository;
 import com.hihops.hops.inquiry.repository.InquiryRepository;
 import com.hihops.hops.inquiry.repository.MessageRepository;
 import com.hihops.hops.realtime.dto.MessageStoredEvent;
@@ -43,6 +46,7 @@ class InquiryAnswerHandlerTest {
     private MessageRepository messages;
     private AiAnswerMessageWriter writer;
     private ProblemQuestionWriter problemQuestions;
+    private ImageObservationWriter imageObservations;
     private InquiryAnswerHandler handler;
     private Inquiry inquiry;
     private Member member;
@@ -54,9 +58,11 @@ class InquiryAnswerHandlerTest {
         messages = mock(MessageRepository.class);
         writer = mock(AiAnswerMessageWriter.class);
         problemQuestions = mock(ProblemQuestionWriter.class);
+        imageObservations = mock(ImageObservationWriter.class);
         when(problemQuestions.apply(any(), any(), any(), any(), any(), any())).thenReturn(ProblemQuestionWriter.Applied.NONE);
         handler = new InquiryAnswerHandler(inquiries, messages, writer, mapper, events, mock(GuideResultWriter.class),
-                mock(com.hihops.hops.inquiry.repository.InquiryProblemRepository.class), problemQuestions);
+                mock(InquiryProblemRepository.class), problemQuestions, imageObservations,
+                mock(ImageDisclosureIntents.class));
 
         member = mock(Member.class);
         when(member.getId()).thenReturn(memberId);
@@ -134,6 +140,22 @@ class InquiryAnswerHandlerTest {
     }
 
     @Test
+    void 이미지_관찰_검증이_실패하면_결과를_거부하고_이벤트를_발행하지_않는다() {
+        when(imageObservations.storeResolved(any(), any(), any(), any(), any(), any(), isNull(), any()))
+                .thenThrow(new AgentResultRejectedException("INVALID_OUTPUT", "검증 실패"));
+        assertThatThrownBy(() -> handler.apply(run, input(), result(",\"imageObservations\":[{\"text\":\"관찰\"}]")))
+                .isInstanceOfSatisfying(AgentResultRejectedException.class,
+                        e -> assertThat(e.code()).isEqualTo("INVALID_OUTPUT"));
+        verify(events, never()).publishEvent(any(Object.class));
+    }
+
+    @Test
+    void 빈_이미지_관찰은_기존_답변과_호환된다() {
+        handler.apply(run, input(), result(",\"imageObservations\":[]"));
+        verify(writer).insert(any(), any(), any(), anyString());
+    }
+
+    @Test
     void 추가_응답_표시가_boolean이_아니면_답변을_저장하지_않는다() {
         for (String invalid : new String[] {"null", "\"true\"", "1"}) {
             assertThatThrownBy(() -> handler.apply(run, input(), result(",\"requiresFollowUp\":" + invalid)))
@@ -159,7 +181,7 @@ class InquiryAnswerHandlerTest {
     void 질문이_모두_저장됐거나_이미_저장된_묶음이면_questions를_반영한_것으로_기록한다() {
         String extra = ",\"questions\":[{\"problemRef\":\"a\"},{\"problemRef\":\"b\"}]";
         when(problemQuestions.apply(any(), any(), any(), any(), any(), any()))
-                .thenReturn(new ProblemQuestionWriter.Applied(java.util.Set.of(), 1, 1));
+                .thenReturn(new ProblemQuestionWriter.Applied(Set.of(), 1, 1));
 
         String validation = handler.apply(run, input(), result(extra));
 
@@ -171,7 +193,7 @@ class InquiryAnswerHandlerTest {
     void 질문_일부를_저장도_건너뛰지도_않았으면_questions를_미적용으로_남긴다() {
         String extra = ",\"questions\":[{\"problemRef\":\"a\"},{\"problemRef\":\"b\"}]";
         when(problemQuestions.apply(any(), any(), any(), any(), any(), any()))
-                .thenReturn(new ProblemQuestionWriter.Applied(java.util.Set.of(), 1, 0));
+                .thenReturn(new ProblemQuestionWriter.Applied(Set.of(), 1, 0));
 
         String validation = handler.apply(run, input(), result(extra));
 
