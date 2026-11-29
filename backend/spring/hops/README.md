@@ -1,5 +1,7 @@
 # Hops Spring 백엔드
 
+채팅 이미지 지원은 기본 비활성인 개발 기능입니다. 이미지 단독·혼합·텍스트 문의를 저장하고 기존 Inquiry의 공동 추출에 연결합니다. 업로드와 모델 전송 전에 서버 로컬 가드레일을 적용하며 개인정보 확인 체크박스를 요구하지 않습니다. 확인한 이미지 관찰의 업무 사용과 원 이미지 공개 권한은 별개입니다. 로컬 합성 검증과 실제 OpenAI·AWS 연결 검증은 구분합니다.
+
 Frontend·Spring·AI·PostgreSQL을 Docker로 함께 실행하려면 루트 README의 [Docker Compose 실행 안내](../../../README.md#docker-compose로-실행)를 따릅니다. 아래 직접 설치 절차는 PC에서 Spring을 실행할 때 사용합니다.
 
 Docker 설정은 이 폴더의 [.env.example](.env.example)을 `.env`로 복사해 관리합니다. PostgreSQL 설정도 같은 파일에 두고 Compose가 `POSTGRES_*`를 DB 컨테이너와 Spring datasource에 각각 매핑합니다. 필수 값은 `POSTGRES_PASSWORD`와 `HOPS_JWT_SECRET`이며 기존 개인 파일·DB 값은 유지합니다. 루트 Compose가 서비스별 파일 세 개를 자동으로 읽으므로 저장소 루트에서 `docker compose up -d`로 실행합니다.
@@ -11,6 +13,113 @@ Gradle·IntelliJ 직접 실행은 `.env`를 자동으로 읽지 않습니다. �
 Spring Boot 프로젝트 루트는 `backend/spring/hops/`입니다. IntelliJ에서는 해당 디렉터리를 Gradle 프로젝트로 엽니다. 빌드·테스트·실행 명령은 이 디렉터리에서 실행합니다.
 
 PRD 1.44 업무 기능을 변경할 때는 [공통 구현 계약](../../../specs/contracts/README.md)에서 데이터·전송·상태·AI 경계를 함께 검토합니다. 현재 공개 API는 `hops-system-1`의 `/api/v2`를 사용합니다. 물리 구조는 Flyway 마이그레이션과 엔티티를 함께 확인합니다.
+
+## 이미지 기능의 계층 구조
+
+이미지 원장과 업로드·조회·저장·수명주기는 최상위 `image` 도메인이 소유한다. 문의의 메시지 연결·공개·분석·관찰은 `inquiry`가 소유하며, 이미지 도메인은 문의·사용자·티켓 구현을 역으로 참조하지 않는다.
+
+| 패키지 | 책임 |
+|---|---|
+| `image/controller` | 서버에서 용도를 고정한 업로드 API, 소유자의 이미지 원장 조회 API |
+| `image/service` | 등록·저장 확정·메타데이터 조회·사용처 연결 상태 전환·만료·객체 정리·서명 발급 조율 |
+| `image/repository` | 이미지 원장의 등록·조회·조건부 상태 변경·만료 대상 행 잠금 |
+| `image/domain`, `image/dto` | 이미지 원장·용도·상태, 처리 결과, 업로드·메타데이터·저장소 발급 계약 |
+| `image/service/port` | 처리·사용처 등록 및 보관 정책, OCR·객체 저장·서명·서명 권한 인터페이스 |
+| `image/processing` | 형식·크기 검증, 메타데이터 제거, PNG 정규화, 픽셀 가림, 프로필 기본 처리 정책 |
+| `image/client/storage`, `image/client/ocr` | S3·presigned 저장·서명 구현, Tesseract 실행 어댑터 |
+| `image/config`, `image/scheduler` | 공통 처리·저장소·발급자 설정, 이미지 정리 주기 실행 |
+| `inquiry/controller`, `inquiry/dto` | 문의 연결 정보를 포함한 첨부 조회, 담당자 공개 조회, 연결·공개·분석·관찰 명령 |
+| `inquiry/service`, `inquiry/repository` | 문의 권한, 사용처 등록, 메시지 연결·공개·분석 버전·관찰·그 이력의 업무 흐름과 SQL |
+| `inquiry/privacy`, `inquiry/config` | 문의 OCR 탐지·가림 정책과 문의용 보관 설정 |
+
+### 이미지 원장과 문의 연결 데이터
+
+V29는 `image_asset`과 `inquiry_image_attachment`를 처음부터 분리해 생성한다. 원장은 소유자·업로드 작업·용도·형식·해시·크기·처리 버전·상태·생성/만료/정리 시각과 업로드 임대를 관리하며 메시지 FK를 갖지 않는다. 보호 버전이 없는 행은 보호 완료로 소급 표시하지 않는다. 문의 연결은 메시지·순서·공개/분석 버전만 보존한다. 복합 FK로 문의 연결이 `INQUIRY_ATTACHMENT` 용도만 참조하게 한다.
+
+`inquiry_image_attachment_details`는 문의 조회와 행 잠금을 위한 읽기 전용 결합 View다. 메타데이터를 중복 저장하지 않으며, 원장 변경은 이미지 Repository, 문의 연결·버전 변경은 문의 Repository에서 수행한다. 기존 공개·관찰 출처 검증 함수도 같은 View로 현재 관계를 검증한다. 이전 `image_attachment` 물리 테이블과 중복 메타데이터 컬럼은 남기지 않는다. 기존 API·명령 영수증·이미지 ID·S3 객체 경로는 유지한다.
+
+### API와 사용처별 정책
+
+| API | 소유 도메인 | 동작 |
+|---|---|---|
+| `POST /api/v2/image-attachments` | `image` | 기존 문의 이미지 업로드 경로. 서버가 `INQUIRY_ATTACHMENT`를 고정한다. |
+| `GET /api/v2/images/{imageId}` | `image` | 현재 소유자의 원장 메타데이터만 조회한다. 업무 연결·저장소 URL·바이트는 반환하지 않는다. |
+| `GET /api/v2/image-attachments/{attachmentId}` | `inquiry` | 기존 문의 연결·공개·분석 정보를 포함한 첨부 조회를 유지한다. |
+
+외부 API 라우팅이 사용처를 구분하고, 업무 서비스가 지정한 `ImagePurpose`로 공통 서비스가 정책을 선택한다. 요청 본문의 `purpose`·`skipPrivacy`는 문의용 정책을 변경하지 못한다. 처리 정책이 없거나 실패하면 다른 용도의 정책으로 대체하지 않는다. 사용처별 `ImageUsagePolicy`는 미사용 보관 시간과 예약 거래 안에서 실행할 사용처 등록을 제공한다. 문의 정책은 같은 거래에서 문의 연결 행을 만들고 24시간 이하의 보관 시간을 적용한다.
+
+| 서버 용도 | 처리 정책 | 사용처 연결 |
+|---|---|---|
+| `INQUIRY_ATTACHMENT` | `InquiryImageProcessingPolicy`가 OCR 탐지·민감 행 가림을 수행한다. 실패하면 저장하지 않는다. | `InquiryImageUsagePolicy`가 문의 연결 메타데이터와 보관 정책을 제공한다. |
+| `PROFILE` | `ProfileImageProcessingPolicy`가 형식·크기 검증과 메타데이터 제거·정규화를 수행한다. 문의용 OCR은 호출하지 않는다. | 프로필 등록·교체 API와 사용자 연결·보관·서명 권한 정책은 별도 구현 대상이다. |
+
+`ImageAssetService`는 짧은 멱등성 거래로 이미지와 사용처 등록을 예약한 뒤 거래 밖에서 저장소를 호출하고, 별도 거래로 READY를 확정한다. 사용처 등록 실패는 이미지와 명령 예약을 함께 롤백한다. 기존 완료 영수증의 재전달은 OCR·저장소를 재실행하지 않는다. 메시지 저장 거래에서는 `ImageBindingService`가 소유자·용도·READY·만료를 검사해 이미지를 선점하고 문의 서비스가 메시지 연결을 저장한다. 둘 중 하나가 실패하면 같은 거래에서 롤백한다.
+
+담당자 조회는 `StaffImageAccess`가 현재 티켓 주담당 권한을 확인하고 `StaffImageRepository`가 V32의 보호 증명·현재 단일 문제 관계를 검사한다. 이미지별 분석 대상 → 저장 관찰 → 현재 메시지 관계 순으로 검증하며 잘못된 개별 증명을 넓은 관계로 우회하지 않는다. 과거의 명시적 공개/철회는 보존한다. `StaffImageContentService`는 검증된 저장 바이트만 읽고 조회 전후의 현재 관계를 비교한다. 가림 이미지의 열람을 관찰 확인·업무 확인 사실·사례 공개와 혼동하지 않는다.
+
+PENDING의 저장 시도는 원장의 2분 임대로 구분한다. 활성 시도에는 다른 요청이 저장소를 중복 호출하지 않고 기존 PENDING 영수증을 반환한다. 중단된 시도는 임대가 끝난 뒤 같은 요청이 이어받는다. 요청 확인 기간(기본 24시간)이 지난 PENDING은 임대가 끝나면 EXPIRED로 전환하고 기존 객체 정리 경로를 사용한다. 늦은 저장 완료는 만료를 취소하지 않고 정리 완료 표식을 다시 비운다. 자동 정리는 `hops.image-attachments.enabled`와 `cleanup-enabled`가 모두 true인 기존 설정에서만 실행하며 BOUND는 제외한다. 브라우저의 같은 파일 재시도·명시적 확인 기간 만료 시 업로드 키 갱신 조건은 [전송 계약](../../../specs/contracts/WIRE_CONTRACT.md#미결합-이미지-업로드-재시도)을 따른다.
+
+문의 보호 정책은 `OcrEngine` 포트에 의존한다. `Tess4jOcrEngine`이 기한·취소·동시 실행을 제한하고 `Tess4jNativeOcr`이 Tess4J 5.21.0의 Java 네이티브 API로 `eng+kor`, PSM 11을 실행한다. 공통 파서는 기존 TSV 출력·좌표를 검증한다. 민감 영역 선택은 문의 정책, 픽셀 덮어쓰기는 공통 `ImageRedactor`의 책임이다. 원본·OCR 텍스트·외부 예외를 로그나 오류에 보존하지 않는다. AI 서버의 모델 전송 전 검사는 유지한다.
+
+실행 이미지 콘텐츠 API는 `agent/internal`, 저장소 서명 발급 API는 `image/controller/internal`에 두며 기존 내부 URL과 전용 인증을 유지한다. 실행 참조 조회와 입력 검증은 `agent/repository`·`agent/service`, 티켓 파생 메시지 정책과 조회는 `ticket/service`·`ticket/repository`가 담당한다. 현재 서명 발급 권한 구현은 문의의 현재 출처와 보호 증명을 확인하며 `ImageStorageGrantAuthorizer` 포트로 공통 발급 서비스와 연결된다.
+
+환경변수 호환을 위해 `hops.image-attachments` 접두사를 유지한다. `ImageProcessingProperties`는 기술 자원 제한, `InquiryImageProperties`는 문의 보관 시간을 바인딩한다.
+
+| Spring 속성 | 기본값 | 허용 범위 |
+|---|---|---|
+| `hops.image-attachments.processing-concurrency` | `2` | `1`~`2` |
+| `hops.image-attachments.ocr-timeout` | `PT15S` | 1ms~15초 |
+| `hops.image-attachments.ready-ttl` | `PT24H` | 0 초과~24시간, 문의용 미결합 이미지에 적용 |
+
+구조 검사는 공통 모듈의 업무 구현·문의 테이블 역참조와 Controller·Service 계층의 JDBC/AWS SDK 직접 접근을 검사한다. 업로드·권한·재전송·원장 조회·다른 용도의 독립 등록·연결/만료 동시성·기존 데이터 이관·관찰·공개·객체 정리는 각 테스트에서 검증한다. 실제 OCR·AWS·OpenAI 연결 검증은 각각 구분한다.
+
+## 로컬 이미지 DB migration
+
+객체 저장은 기존 `sdk`와 AWS 키가 필요 없는 `presigned` 소비 모드를 선택할 수 있습니다. 기존 Spring의 내부 URL 발급 API는 별도 플래그로 켜며, 발급 인스턴스에는 AWS 인증과 같은 첨부 DB가 필요합니다. 발급 API 규격·서버 설정·미검증 항목은 [Presigned 이미지 저장 연결](../../../docs/PRESIGNED_IMAGE_STORAGE.md)을 따릅니다. 실제 AWS 연결 검증은 별도이며 저장 방식 전환과 발급 API를 위한 새 DB migration은 없습니다.
+
+이미지 단독 첫 문의·후속 메시지는 유효한 첨부와 함께 빈 본문을 저장할 수 있다. 텍스트 정정은 기존 첨부가 있어야 빈 문자열을 허용하고 원문 이력과 첨부를 보존한다. 목록 제목 `이미지 문의`는 표시용이며 실제 원문을 대체하지 않는다. 프론트·서버·AI는 공동 입력·관찰 확인·업무 공개본 검증을 사용한다. 실행 설정과 입력·출처 계약은 [이미지 첨부 계약](../../../specs/F003-chat/IMAGE_ATTACHMENT_PROPOSAL.md)을 따른다.
+
+이미지 기능을 켜지 않아도 `db` 프로필로 Spring을 시작하면 Flyway가 이미지 테이블을 적용합니다. S3 자격 증명이나 실제 모델 호출은 migration에 필요하지 않습니다. 이미지 활성화 설정은 기본값인 false로 유지합니다.
+
+최신 develop의 `V28__add_completed_ticket_archive.sql`과 V1~V28은 그대로 유지합니다. 공유 DB 적용 전인 이미지 브랜치의 V29~V42 개발 이력을 다음 네 파일로 통합했습니다. 테이블·컬럼·제약·인덱스·조회 뷰와 최종 검증 함수는 유지하고 중간 데이터 이관·컬럼 삭제·함수 교체 과정만 제거했습니다.
+
+| 버전 | 내용 |
+|---|---|
+| V29 | 이미지 원장·문의 연결·조회 뷰·보호 버전·만료/객체 정리·업로드 임대 |
+| V30 | 이미지 관찰·사용자 응답 이력·일반 채팅 확인 근거 |
+| V31 | 이미지–문제 공개 관계·분석 대상·변경 이력·전송 시 공개 의사 |
+| V32 | 업무 공개 snapshot·관찰/채팅 확인/사례 출처/담당자 가림 이미지 검증 함수 |
+
+이미지 SQL을 적용하지 않은 기존 develop V28 DB에는 V29~V32만 추가됩니다. 새 DB에는 V1부터 V32까지 순서대로 적용됩니다. 공유 DB에 적용된 마이그레이션은 수정하지 않으며, 이번 통합은 공유 DB 적용 전인 이미지 기능에 한정합니다.
+
+직접 실행은 Java 21과 PostgreSQL 18·pgvector가 필요합니다. 위 접속 정보 안내대로 `application-db.local.properties`를 준비하고 Redis도 실행한 뒤, 이 디렉터리에서 PowerShell로 실행합니다.
+
+```powershell
+$env:SPRING_PROFILES_ACTIVE = 'db'
+$env:HOPS_AGENT_DISPATCHENABLED = 'false'
+.\gradlew.bat bootRun
+```
+
+JDK를 직접 설치하지 않는 경우 루트 README대로 서비스별 `.env`를 준비한 뒤 저장소 루트에서 `docker compose up -d --build backend`로 실행할 수 있습니다. 실제 AI 전송을 끄려면 backend 서비스의 `HOPS_AGENT_DISPATCHENABLED=false`를 로컬 Compose override에 지정합니다. 다른 사람이 사용하는 DB가 아닌 자신의 개발 DB를 연결합니다.
+
+시작 로그의 Flyway 성공을 확인한 뒤 로컬 DB에서 적용 이력을 확인합니다.
+
+```sql
+SELECT version, description, success
+FROM flyway_schema_history
+WHERE version IN ('28', '29', '30', '31', '32')
+ORDER BY installed_rank;
+```
+
+통합 전 이미지 SQL(구 V29~V42 중 일부 또는 전부, 더 이전 이미지 V28~V31)을 이미 적용한 로컬 DB는 새 번호·파일·체크섬과 호환되지 않습니다. 기존 DB를 보존하고 별도 이름의 새 개발 DB를 만든 뒤 로컬 접속 설정의 DB 이름을 변경해 실행합니다. 기존 DB를 자동 초기화하거나 Flyway 이력을 삭제하거나 `repair`로 체크섬을 덮어쓰지 않습니다. 기존 이미지 데이터가 필요한 DB의 전환은 별도로 설계합니다.
+
+## 검색용 로컬 설정
+
+담당자 상세의 추천 해결 자료는 Spring이 `text-embedding-3-small`로 질의를 임베딩하고 pgvector에서 승인 지식 조각을 조회한다. `backend/spring/hops/.env`의 `HOPS_SEARCH_EMBEDDING_API_KEY`가 필요하며 AI 서버의 `OPENAI_API_KEY`는 자동으로 공유되지 않는다. 같은 서버 키를 명시적으로 설정할 수 있다. Gradle·IDE로 직접 실행하면 이 값을 프로세스 환경변수로 주입한다.
+
+키만 설정하고 검색 조각을 적재하지 않으면 결과가 없을 수 있다. 격리된 합성 시연 DB·Neo4j의 초기 색인은 [검색 배포 준비](../../../deploy/ec2/README.md#p0-검색을-배포하는-환경)의 기존 적재 도구를 사용한다. 공유 DB에는 시연 시드를 넣지 않는다. 임베딩·색인 장애를 빈 성공 결과나 승인되지 않은 자료로 대체하지 않는다.
+
+개발 시드 SQL은 빌드할 때 LF로 정규화해 본문 해시와 일치시킨다. 이미 잘못된 줄바꿈으로 저장된 DB의 본문이나 Flyway 이력을 자동 변경하지 않는다. 기존 로컬 데이터는 백업한 뒤 정본·합성 출처·본문 해시를 대조해 별도로 복구한다.
 
 ## 패키지 구성
 
@@ -408,3 +517,34 @@ comment는 heartbeat 용도이며 복구 판단에 사용하지 않습니다.
 - 연결 전 DB 연결 실패·일시적 조회 장애·트랜잭션 시작 실패는 503 `SERVICE_UNAVAILABLE`입니다.
   다른 종류의 예상하지 못한 DB 오류를 일괄 503으로 바꾸지는 않습니다.
 - HTTP 통합 테스트는 부서 변경·역할 변경의 응답 검증을 포함해 6개입니다.
+
+
+### 이미지 저장 전 로컬 가드레일
+
+이미지 기능을 명시적으로 켠 업로드는 메모리에서 PNG를 정규화하고 로컬 Tesseract(eng+kor)로 탐지 가능한 정형 개인정보/명시적 비밀값의 행을 가린 뒤에만 예약·S3 저장을 진행한다. 별도 외부 OCR나 VLM을 호출하지 않으며 원본/OCR 문구를 임시 파일이나 로그에 쓰지 않는다. 메타데이터/투명 영역을 정규화하고 행 전체를 가리므로 같은 행의 주변 글자도 가려질 수 있다. OCR 미인식·이름/문맥 정보·영역을 넘어 나뉜 문구 등 모든 개인정보를 탐지한다고 보장하지 않는다.
+
+Spring은 Gradle의 `net.sourceforge.tess4j:tess4j:5.21.0`으로 OCR을 호출한다. Tesseract CLI와 호스트 언어팩 경로를 사용하지 않는다. PNG 처리에 필요하지 않은 PDF/TIFF 의존성은 제외했다. `prepareOcrData`가 공식 tessdata_fast 4.1.0의 고정 commit과 SHA-256을 검증하고 기존 Docker 언어팩과 동일한 `eng`·`kor` 바이트를 JAR에 포함한다. 언어 데이터는 실행 시 전용 임시 디렉터리로 추출·검증하고 종료 시 정리한다. 이미지·OCR 문구는 파일로 쓰지 않으며 실행 중 언어 데이터를 다운로드하지 않는다. 배포 데이터의 출처·Apache 2.0 고지는 `gradle/ocr-data-notice.txt`와 패키징된 LICENSE에 포함한다.
+
+팀원 실행·검사 기준은 다음과 같다.
+
+- **Windows x64:** 최신 패치의 JDK 21을 `JAVA_HOME`과 IDE/Gradle JVM에 설정한다. Tess4J의 Windows DLL과 패키징된 언어 데이터를 사용한다. Microsoft Visual C++ v14 런타임도 필요하다. 시스템 런타임이 최신이어도 구형 JDK가 자체 `msvcp140.dll` 14.36을 먼저 로드하면 OCR 초기화가 실패할 수 있다. 14.40 미만의 로드된 런타임은 OCR 호출 전에 거부한다. JDK 설치 폴더의 DLL을 수동 교체하지 않고 최신 JDK를 사용한다. 검증한 환경은 Temurin 21.0.13.1과 로드된 C++ 런타임 14.40이다.
+- **Linux 호스트/CI:** `libtesseract5` 네이티브 라이브러리가 필요하다. 실제 OCR 합성 검사에는 `fonts-dejavu-core`, `fonts-noto-cjk`를 설치한다. Docker runtime은 네이티브 라이브러리, image-test target은 추가로 합성 이미지용 폰트를 설치한다. CI도 같은 패키지를 준비한다.
+- **단위·Spring 검사:** DB·Redis를 기존 안내대로 준비하고 `./gradlew test`를 실행한다. OCR 실행기 단위 검사는 네이티브 OCR 대신 제한·취소·오류 계약을 검증한다.
+- **실제 OCR만 검사:** `./gradlew ocrIntegrationTest`. DB·AWS·OpenAI 없이 영어/한국어·이메일 가림, 일반 행·프로필 픽셀 보존, 실제 취소 뒤 재실행, 언어 데이터 회수를 검사한다. 네이티브 환경 누락을 이유로 생략하지 않고 실패한다.
+- **완료 검사:** `./gradlew check bootJar`. `check`가 단위·Spring 검사와 실제 OCR 검사를 모두 실행한다. Windows에서는 `./gradlew.bat`를 사용한다. 최초 빌드에는 Maven Central과 고정된 공식 언어 데이터 다운로드 연결이 필요하다.
+
+실행 제한은 요청당 OCR 대기 15초, 헤더를 포함한 TSV 1 MiB, 단어 1만개·단어 256자·행 4096자, 겹친 가림 면적 합계 이미지 면적 2배다. 네이티브 monitor에 기한·취소 callback을 전달하고 요청 취소 시 작업 스레드에도 알린다. JVM 안의 네이티브 호출은 별도 프로세스처럼 강제 종료할 수 없으므로, 취소가 늦어져도 실제 작업이 끝날 때까지 실행 용량을 반납하지 않아 작업이 무제한 쌓이지 않게 한다. 작업 수는 설정한 1~2개 이내다. 네이티브 핸들·모니터·문자열은 해당 작업의 `finally`에서 회수한다. 시간 초과·취소·장애에서는 부분 OCR 결과나 원본을 저장하지 않는다. 포화 요청의 429와 완료 업로드의 멱등 재전달을 유지한다.
+
+설치와 호환성의 공식 근거는 [Tess4J](https://github.com/nguyenq/tess4j), [고정 언어 데이터](https://github.com/tesseract-ocr/tessdata_fast/tree/65727574dfcd264acbb0c3e07860e4e9e9b22185), [Windows C++ 런타임](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/)을 따른다.
+
+Flyway V29는 이미지 원장의 `processing_version`을 생성하고 문의 조회 뷰에서 `privacy_guard_version`으로 제공하며, V32는 현재 출처/문제별 공개 증명 함수를 등록한다. DB profile의 앱 시작 시 적용하며 통합 전 이미지 DB는 위 로컬 migration 안내대로 별도 DB를 사용한다. 보호 증명이 없는 첨부에 가림 완료를 소급 표시하지 않는다. 해당 첨부는 문의자 이력에 보존하되 담당자 공개를 차단하므로 공유하려면 다시 첨부해야 한다.
+
+로컬 재현용 `image-test` Docker target은 테스트 시 저장소 깊이(`backend/spring/hops`)와 Gradle이 참조하는 상위 계약 문서를 유지해 실행한다. 이 저장 가드레일의 검증만으로 실제 S3·OpenAI·브라우저 E2E나 이미지 판독 품질을 완료했다고 보고하지 않는다.
+
+### 이미지 관찰과 업무 공개
+
+관찰 확인 응답은 문의 버전을 올리고 기존 상담 접수·취소·대상 규칙으로 재분석을 잇는다. 같은 요청 재전송은 실행을 중복 생성하지 않는다. 문의자용 분석 정본은 보존하며 Ticket의 공개 snapshot을 별도로 검증해 저장한다. 담당자/관리자 조회·추천·Curator는 현재 허용 USER 구간과 확인된 관찰만 사용한다. 동일 문구 재확인은 현재 증명이 유효하면 유지하고, 철회된 관찰은 제목·요약·상세에서 제거한다. 티켓 권한과 처리 기록은 보존한다. 공개본 없는 이전 이미지 요청서는 private 본문 대신 고정 문의 문구를 제공한다.
+
+사례의 불변 관찰 출처가 달라지면 검토·승인·색인 원본·양쪽 검색에서 숨긴다. 원본 이미지의 문제별 공개 선택은 관찰 텍스트 확인과 별개다. 새 선택 필드와 공개 snapshot을 이해하는 Spring·AI 버전을 함께 사용해야 하며, 구형 소비자로 롤백하기 전에 저장 데이터·진행 중 실행·공개 경계 호환성을 확인한다.
+
+이미지 만료·객체 정리 작업은 `HOPS_IMAGEATTACHMENTS_ENABLED=true`와 `HOPS_IMAGEATTACHMENTS_CLEANUPENABLED=true`를 함께 설정한 환경에서만 실행합니다. 기본 지연은 1분(`HOPS_IMAGEATTACHMENTS_CLEANUPDELAY=PT1M`)이며 전용 스레드에서 한 번에 최대 10페이지를 처리합니다. 만료된 미결합 첨부만 삭제하고 완료 시각을 기록해 재조회하지 않으며 실패·재시작은 다음 순회에서 재확인합니다. 이미지 공유 필드가 추가된 Spring과 최초 시스템 선택을 수용하는 AI는 함께 배포합니다.

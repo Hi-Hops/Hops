@@ -284,6 +284,8 @@ PR #59 병합 시점(dc44f2c)에는 부서 SSE만 지원하고 INQUIRY·TICKET�
 
 상태: PRD 1.44 hops-system-1 목표 계약·API/SSE/오류 정의. 이 절만 `/api/v2`에 적용한다. 1~11절·기존 `/api`·실행 Mock의 구현 상태를 변경하지 않는다. 타입은 [신규 데이터 계약](DATA_TYPES.md#신규-계약-hops-system-1), 상태 전이는 [TARGET_CONTRACT](TARGET_CONTRACT.md)가 정본이다.
 
+이미지 단독·혼합 입력 확장의 전송·호환 조건은 12.9절을 따른다. 전환 전 `/api`의 텍스트 필수 규칙을 새 이미지 확장에 그대로 적용하지 않는다.
+
 ### 12.1 인증·명령·공통 응답
 
 - 로그인/갱신 외 API는 Bearer Access Token을 사용한다. 토큰 수명·회전 정책은 기존 10절의 Access 15분·Refresh 최초 로그인부터 절대 7일·매 갱신 회전을 유지한다. refresh/logout은 HttpOnly cookie와 허용 Origin 검증을 사용한다. 운영 HTTPS에서 Secure, SameSite=Lax, Path=/api/v2/auth이며 로컬 개발 예외는 환경 설정으로만 분리한다.
@@ -440,3 +442,40 @@ WorkRecordCommand의 FAILED_ATTEMPT는 진행 이력 저장이며 해결 확인�
 메시지 GET은 신규 프로필에서 message_status=COMPLETED인 저장 행만 반환한다. 예약 answerMessageId만으로 빈 메시지를 조회 결과에 넣지 않는다. answer.delta가 한 건도 없어도 SUCCEEDED 뒤 GET으로 최종 답변을 표시하며, SSE 유실·재접속·포커스 복귀 시 동일한 조회/병합 규칙을 적용한다. Run 종료 조회 후 최종 메시지 조회가 실패하면 동기화 실패와 재조회 조작을 표시한다. 사용자의 새 입력이나 AI 재분석을 자동 생성하지 않는다.
 
 권한 있는 기존 Run의 조회는 실패 상태여도 HTTP200 RunSummary다. 실패의 error는 ApiError 형식을 사용하고 requestId에는 해당 run 접수를 만든 공개 명령 ID를 넣는다. 내부 INVALID_OUTPUT은 FAILED/AI_INVALID_OUTPUT, MODEL_UNAVAILABLE·SEARCH_UNAVAILABLE은 FAILED/동명 코드, TOOL_UNAVAILABLE·BUDGET_EXCEEDED는 FAILED/SERVICE_UNAVAILABLE, DEADLINE_EXCEEDED는 TIMED_OUT/DEADLINE_EXCEEDED로 변환한다. 실행 확인 불가는 FAILED/AI_RUN_STATE_UNKNOWN이다. 이들 오류의 retryable=true는 최신 FAILED/TIMED_OUT run에 수동 RunRetryCommand를 제공한다는 뜻이며 업무 명령 자동 재전송은 아니다. AUTH_CONTEXT_INVALID는 FAILED/AUTH_CONTEXT_CHANGED·retryable=false이며 먼저 현재 권한을 확인한다. 이전 입력으로 대체된 run은 SUPERSEDED·error=null이며 재분석 대상이 아니다. 원시 오류·내부 응답 본문을 그대로 사용자에게 반환하지 않는다.
+
+### 12.9 이미지 공동 입력 확장
+
+작업 브랜치의 변경 목표이며 기본 앱의 이미지 AI 연결·실제 모델·저장소·브라우저 검증 완료를 뜻하지 않는다. 필드·필수성은 [DATA_TYPES의 이미지 확장](DATA_TYPES.md#이미지-공동-입력-확장), 모델 입력·결과는 [에이전트 계약](../../contracts/agents/README.md#이미지-공동-입력-확장)을 따른다. 기존 상세 제안과 임시 차단은 [이미지 설계 초안](../F003-chat/IMAGE_ATTACHMENT_PROPOSAL.md)에 보존한다.
+
+| 조작 | 경로 | 권한·응답 |
+|---|---|---|
+| 업로드 | POST /api/v2/image-attachments | 로그인 소유자. ImageUploadCommand → CommandReceipt, resource=IMAGE_ATTACHMENT |
+| 업로드 상태 | GET /api/v2/image-attachments/{attachmentId} | 현재 소유자만 ImageAttachmentMetadata. 타 사용자 항목은 404 |
+| 문의자 이미지 | GET /api/v2/inquiries/{inquiryId}/image-attachments/{attachmentId}/content | 현재 문의자·메시지 결합 검사 뒤 image/png |
+| 담당자 목록·이미지 | GET /api/v2/tickets/{ticketId}/image-attachments 및 /{attachmentId}/content | 현재 담당 권한과 이미지–문제 공개 관계 모두 검사. 목록은 ImageAttachment[], 내용은 image/png |
+| 문제별 공개 | POST /api/v2/inquiries/{inquiryId}/image-attachments/{attachmentId}/problem-links | 현재 문의자. ImageProblemLinkCommand → CommandReceipt(INQUIRY) |
+| 분석 대상 | POST /api/v2/inquiries/{inquiryId}/image-attachments/{attachmentId}/analysis-targets | 현재 문의자. ImageAnalysisTargetCommand → CommandReceipt(INQUIRY) |
+| 명시적 재분석 | POST /api/v2/inquiries/{inquiryId}/image-attachments/{attachmentId}/analysis-runs | 현재 문의자. ImageAnalysisRunCommand → CommandReceipt(RUN). 조회/선택 자체는 새 분석을 시작하지 않음 |
+| 관찰 확인 | POST /api/v2/inquiries/{inquiryId}/image-observation-responses | 현재 문의자. ImageObservationResponseCommand → CommandReceipt(INQUIRY) |
+
+문의 생성·메시지 전송의 선택 필드 `discloseAttachmentIds`는 이번 `attachmentIds`의 중복 없는 부분집합(최대 5개)이다. 명시적 공개 이력의 호환 필드이며 생략/빈 목록은 그 이력을 새로 만들지 않는다. 명시적 null은 거부한다. 서버는 메시지 결합과 같은 거래에서 전송 operation·소스 revision에 묶어 저장한다. 현재 단일 문제일 때만 1회 명시적 관계로 적용하고, 복합 문의·정정·이미 변경된 공개 이력에서는 대상을 추정하지 않는다. 이 필드의 생략을 가림 이미지 자동 열람의 철회로 해석하지 않는다. 명시적으로 철회한 기존 관계는 자동 제공으로 덮어쓰지 않는다. 재전송은 같은 명령 결과를 재사용하며 공개 동의만으로 AI 분석 대상이 변경되지는 않는다.
+
+담당자 이미지 목록·내용 API는 별도 공개 선택 없이도 현재 티켓 주담당자와 보호된 첨부의 단일 문제 관계를 검사해 가림 PNG만 반환한다. 출처/업로드/가림 증명 또는 관계가 유효하지 않으면 목록에서 제외하고 내용은 404다. 권한 문맥 변경은 기존 AUTH_CONTEXT_CHANGED 규칙을 따른다. 객체 무결성/저장소 오류는 503이며 무가림 원본으로 대체하지 않는다. 객체 조회 전후의 문의·메시지·분석/관찰/명시적 관계 버전과 현재 권한을 재검사하며 no-store·nosniff를 유지한다. 목록과 DTO의 형식은 바꾸지 않는다. 정확한 관계 우선순위와 기존 철회 처리 조건은 에이전트 계약의 이미지 확장을 따른다.
+
+- 업로드 후 문의 생성·메시지 전송의 attachmentIds로 결합한다. 문의·메시지·이미지 연결·버전·실행 참조·명령 결과를 같은 DB 거래로 저장한다. 객체 저장과 DB가 하나의 원격 거래인 것처럼 취급하지 않는다. 이미지 단독·혼합도 12.8의 명령 저장 확인, answerMessageId, 단일 최종 AI 메시지, SSE 재조회 규칙을 따른다.
+- `content=""`의 조건은 DATA_TYPES를 따른다. 본문·첨부가 모두 없는 입력, 잘못된 본문·첨부 중복·한도 초과는 400 INVALID_INPUT이다. 준비되지 않음·만료·이미 결합은 409 INVALID_STATE, 다른 사용자/문의의 첨부는 존재를 감춘 404다. 이미지가 잘못됐을 때 텍스트만 자동 저장하지 않는다.
+- 본문 크기 초과는 413, 업로드 제한은 429와 Retry-After다. 요청 접수 전 저장소 준비 실패는 503이며 접수 후 저장 진행/미확인은 202 PENDING/UNKNOWN이다. 응답 유실은 원 키·입력으로 operation을 확인한다. 404를 미저장 증거로 삼아 새 키로 자동 전송하지 않는다.
+- 문의·메시지 revision 충돌은 기존 오류를 유지한다. 공개 관계·분석 대상 차수 불일치는 409 ATTACHMENT_LINK_VERSION_CONFLICT, 관찰 차수 불일치는 409 OBSERVATION_VERSION_CONFLICT다. 현재 문의 버전·권한과 각 관계/관찰 차수를 거래 안에서 검사하고 일괄 명령은 모두 적용하거나 모두 거부한다.
+- 이미지 content는 인증 헤더로 조회하고 Cache-Control:no-store, X-Content-Type-Options:nosniff를 적용한다. 이미지 URL·바이트를 공개 SSE·run 스냅샷·오류·로그에 넣지 않는다. 브라우저 표시용 임시 URL은 화면 이탈/교체 때 해제한다.
+- 선택·확인·정정으로 문의 버전이 바뀌면 이전 실행 결과를 최신 결과로 적용하지 않는다. 이미 저장된 티켓은 유지하며 자동 중복 생성·재배정·해결을 하지 않는다. 담당자 원본 공개와 AI 분석 대상 선택은 별개이며, 이미지 유래 파생 답변도 원본과 연결된 공개 범위를 검증한다.
+- 이미지 로딩·판독 실패를 정상적인 텍스트 전용 실행으로 바꾸지 않는다. 모델/조회/예산 오류는 기존 안전한 run 오류로 전달하며 사용자 입력과 저장된 업무를 유지한다. 확인 질문은 기존 문제별 한도에 포함한다.
+- 활성화는 새 필드/빈 본문을 판독하는 소비자와 Spring 내부 조회 준비 → AI 공동 입력/출력 검증 → Spring 전송 → 프론트 노출 순서다. 중간 단계의 기능은 비활성으로 유지한다. 구형 AI에 새 가산 필드를 보내지 않으며 롤백 전 새 이미지 전송을 중지하고 진행 중 실행·저장 결과 호환을 확인한다. 비활성일 때 이미지 ID를 조용히 무시하지 않는다.
+
+
+### 일반 채팅의 이미지 관찰 응답 연결
+
+`POST /api/v2/inquiries/{inquiryId}/messages`는 선택적 `replyToMessageId`를 받는다. 기존 클라이언트의 생략을 허용하고 명시적 null/잘못된 UUID는 INVALID_INPUT으로 거부한다. 확인 대상이 명확하지 않으면 전송을 막지 않고 기존 USER 메시지로 저장하며 관찰 상태는 바꾸지 않는다. 저장 결과는 기존 CommandReceipt·멱등 키·문의 버전 계약을 사용한다. 서버가 단일 관찰 응답을 적용해도 문의 버전과 상담 실행은 한 번만 증가/접수하며 추가 분석 요청을 발생시키지 않는다. 정확한 적용 범위와 근거 차수는 DATA_TYPES의 일반 채팅 관찰 응답 규칙을 따른다. V40은 채팅 응답 출처 열과 현재성 검사를 추가하며 기존 전용 응답 API와 이력의 NULL 출처를 호환한다.
+
+### 미결합 이미지 업로드 재시도
+
+이미지 업로드의 PENDING/UNKNOWN·응답 유실은 같은 파일 바이트·요청 키로 확인/재전송한다. 활성 업로드 시도가 있으면 202 PENDING을 유지하고 외부 저장을 중복 실행하지 않는다. 서버가 410 OPERATION_RESULT_EXPIRED를 반환한 미결합 이미지 업로드에 한해서만 브라우저는 파일을 유지하고 새 업로드 키를 전송 전에 메모리에 보존할 수 있다. 임시 이미지가 추가 생성돼도 메시지 결합과 업무 저장은 별도 명령이 검증한다. 이 예외를 문의 생성·메시지 전송·정정 등의 미확인 업무 명령에 적용하지 않는다. 404·네트워크 오류는 만료/미저장 증거가 아니다. 이미지의 PENDING 만료·진행 중 시도와 객체 정리 조건은 F003-IMAGE-RETRY-01~03을 따른다.

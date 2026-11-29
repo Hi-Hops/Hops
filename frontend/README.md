@@ -1,5 +1,9 @@
 # Hops 프론트엔드 실행·서버 연동
 
+채팅 이미지 첨부는 기능 브랜치에서 작업 중이며 기본 비활성이다. `VITE_CHAT_IMAGE_ATTACHMENTS=true`로 격리 개발 환경의 첨부·전송 UI를 표시한다. 이미지 아이콘으로 파일을 선택하면 메타데이터를 제거한 PNG와 썸네일을 자동 준비한다. 별도 가림 편집·첨부 확정·공개 체크 없이 이미지만 보내거나 텍스트와 함께 보낼 수 있다. 서버 업로드와 OCR 탐지·가림은 보내기 시 실행한다. 이미지는 기본 비공개이며 이미지 아래에 공유·재분석 관리 메뉴를 표시하지 않는다. 이미지 관찰의 별도 확인 폼은 표시하지 않으며 필요한 답변은 일반 채팅으로 보낸다. 문의 내용은 기존 내용 정정으로 수정하며, 재시도 가능한 분석 실패·시간 초과는 오류 안내의 다시 보내기로 같은 메시지와 첨부를 재요청한다. 개인정보 처리는 서버 아우터 하네스·가드레일의 책임이며 기존 서버 검증을 유지한다. OCR이 모든 개인정보를 인식한다고 가정하지 않는다. 부분 업로드 요청 키와 전송용 PNG는 브라우저 메모리에만 유지되어 새로고침하면 복원되지 않는다. 실행 설정은 아래 안내와 [이미지 첨부 계약](../specs/F003-chat/IMAGE_ATTACHMENT_PROPOSAL.md)을 따른다.
+
+Mock 모드에서 이미지 기능을 켜면 가린 PNG의 업로드·문의 연결·문의자 이력 표시를 브라우저 메모리 대역으로 시험할 수 있다. 이미지와 문의는 새로고침하면 사라지며 합성 이미지만 사용한다. Mock 답변은 이미지를 분석하지 않고 이를 화면에 알린다. 실제 서버·S3 저장, 이미지 분석, 담당자 공개 설정과 권한 검증을 대체하지 않는다.
+
 프론트엔드는 PRD 1.44의 **hops-system-1 · `/api/v2` 단일 계약**을 사용한다. 이전 부서 기반 화면·API·계약 선택 설정은 제공하지 않는다. 기존 로그인·채팅·티켓 보드/목록의 스타일과 공통 UI를 재사용한다. 데이터 소스만 `VITE_DATA_MODE=live|mock`으로 선택한다.
 
 ## 시스템 기반 화면 실행
@@ -48,6 +52,8 @@ Spring은 [WIRE_CONTRACT 12절](../specs/contracts/WIRE_CONTRACT.md#12-신규-�
 npm run dev:demo
 ```
 
+이미지 선택·가림·Mock 이력 표시는 `VITE_CHAT_IMAGE_ATTACHMENTS=true npm run dev:demo`로 실행한다. Docker Compose에서는 `frontend/.env`의 `VITE_CHAT_IMAGE_ATTACHMENTS=true`와 `VITE_DATA_MODE=mock`을 설정한다. 예시 문의도 표시하려면 `VITE_MOCK_EXAMPLES=true`와 위 가상 계정을 설정하고 `docker compose up --build -d frontend`로 반영한다.
+
 공통 가상 비밀번호는 `hops-demo-only`다. 실제 인증 계정이 아니며 로컬 Mock에서만 동작한다.
 
 - `demo.requester`: 새 문의·내 문의·추가 질문·시스템 선택·복합 문의·문제별 해결 확인.
@@ -86,6 +92,16 @@ npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
 ```
 
 브라우저에서 `http://localhost:5173`으로 접속한다. live 요청은 지정한 origin으로 직접 나가며 정적 빌드에서는 `VITE_` 설정이 빌드 시 포함된다. URL을 변경하면 다시 빌드한다.
+
+## 배포 이미지의 이미지 첨부 설정
+
+`Dockerfile.deploy`는 `VITE_API_BASE_URL`과 `VITE_CHAT_IMAGE_ATTACHMENTS`를 빌드 시 받는다. 이미지 첨부의 기본값은 `false`이며 `true`/`false`만 허용한다. 실행 중인 Nginx 컨테이너의 환경 변수만 바꾸면 브라우저 번들이 바뀌지 않으므로 설정을 변경할 때 이미지를 다시 빌드한다. 이 값들은 공개 설정이며 AWS 키·Presigned 발급 토큰·OpenAI 키는 전달하지 않는다. 빌드 인자와 환경 변수의 범위는 [Docker 공식 문서](https://docs.docker.com/build/building/variables/)를 따른다.
+
+```sh
+docker build -f frontend/Dockerfile.deploy --build-arg VITE_API_BASE_URL=https://hops.example.test --build-arg VITE_CHAT_IMAGE_ATTACHMENTS=false -t hops-frontend:local frontend
+```
+
+위 명령은 저장소 루트에서 실행한다. GitHub 배포 빌드에서는 선택 변수 `HOPS_CHAT_IMAGE_ATTACHMENTS_ENABLED`를 사용한다. Spring·AI 활성화 순서와 Nginx의 업로드 크기/413 계약은 [EC2 실행 안내](../deploy/ec2/README.md#이미지-첨부를-활성화하는-환경)를 따른다.
 
 ## 검증
 

@@ -19,7 +19,7 @@ Python은 `HOPS_AI_SPRING_BASE_URL`과 `SPRING_SERVICE_TOKEN`을 사용한다. `
 
 공통 prefix: `/internal/v2/runs/{runId}/ticket-creations`
 
-- `POST {prefix}`: `{inquiryVersion, problem: ProblemProposal, proposal: TicketProposal, messageLinks, knowledgeScope}`. 각 제안 필드는 [에이전트 계약](README.md)의 wire 정의를 따른다. 표준 요청의 사실·추정·미확인·상세가 원 문제와 같아야 한다. 서버 확인 없는 CONFIRMED 수용 조건·허위 출처·권한 밖 지식을 거부한다.
+- `POST {prefix}`: `{inquiryVersion, problem: ProblemProposal, proposal: TicketProposal, messageLinks, knowledgeScope}`. 각 제안 필드는 [에이전트 계약](README.md)의 wire 정의를 따른다. 기본 경로는 표준 요청의 사실·추정·미확인·상세가 원 문제와 같아야 한다. `CONFIRMED_IMAGE_V1`은 원 문제 정본을 보존하면서 별도로 검증한 공개 snapshot만 담당자에게 전달한다. 원문 인용과 최종 공개 구간은 서버가 제공한 대상 문제의 구간 안에 있어야 하며 동일 문구도 허용 구간 안에서 찾는다. 서버 확인 없는 CONFIRMED 수용 조건·허위 출처·권한 밖 지식을 거부한다.
 - `GET {prefix}/{problemRef}`: 기존 결과만 확인하며 생성을 시작하지 않는다. 종료/과거 실행도 현재 접근 권한이 유효하면 조회 가능하다.
 - `POST {prefix}/{problemRef}/retries`: `{inquiryVersion, expectedAttempt}`. 최초 보존한 전체 제안을 사용하고 새 내용을 받지 않는다.
 

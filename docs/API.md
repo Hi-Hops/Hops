@@ -4,9 +4,13 @@
 
 ## 1. 정본과 책임
 
+이미지 단독·혼합 문의의 작업 브랜치 확장은 [WIRE 12.9](../specs/contracts/WIRE_CONTRACT.md#129-이미지-공동-입력-확장), [이미지 데이터 타입](../specs/contracts/DATA_TYPES.md#이미지-공동-입력-확장), [AI 공동 입력 계약](../contracts/agents/README.md#이미지-공동-입력-확장)을 따른다. 업로드·메시지 결합·원본 조회와 Inquiry 모델 추론은 별개의 호출이며, 이미지 분석 전용 에이전트를 추가하지 않는다. 기본 앱 연결·실제 모델·저장소·브라우저 검증은 별도다.
+
 AI→Spring 내부 티켓 생성·조회·제한 재시도는 [Ticket 도구 REST 계약](../contracts/agents/TICKET_TOOLS.md)을 따른다. 공개 work-item API와 인증·호출 주체를 구분한다.
 
 AI→Spring 내부 지식 검색·관계 조회는 [지식 검색 REST 계약](../contracts/agents/KNOWLEDGE_TOOLS.md)을 따른다. 같은 서비스 토큰 인증을 쓰며 접근 범위는 요청이 아니라 실행에서 Spring이 확정한다.
+
+이미지 저장 서비스 전용 `POST /internal/v2/image-storage/grants`는 [Presigned 발급 계약](PRESIGNED_IMAGE_STORAGE.md)을 따른다. 사용자 JWT·AI 서비스 토큰과 분리된 전용 토큰을 사용하며, 기존 이미지 가림·권한 검사를 우회하는 브라우저 업로드 API로 제공하지 않는다. 발급 기능은 기본 비활성이고 실제 AWS 연결 검증은 별도다.
 
 | 내용 | 정본 |
 |---|---|
