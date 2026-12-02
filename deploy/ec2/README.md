@@ -63,9 +63,23 @@ EC2의 Spring 컨테이너는 Flyway를 실행하지 않는다(`SPRING_FLYWAY_EN
 1. DB를 백업하고, 새 마이그레이션이 현재 실행 중인 이미지와 함께 동작하는지(컬럼 삭제·이름 변경 여부) 확인한다.
 2. Flyway CLI는 앱과 같은 버전을 쓴다. 앱 버전은 `backend/spring/hops`에서 `./gradlew dependencyInsight --dependency org.flywaydb:flyway-core --configuration runtimeClasspath`로 확인한다(현재 12.4.0).
 3. 대상 위치는 `db/migration`만 지정한다. `db/seed`는 로컬 가상 데이터라 개발 서버 DB에 넣지 않는다.
-4. 앱이 쓰는 DB 계정으로 적용한다. 다른 계정으로 적용했다면 새 테이블·시퀀스의 소유자와 앱 계정 권한을 확인하고 필요한 권한을 부여한다.
+4. 환경에서 정한 마이그레이션 계정으로 적용한다. 앱 실행 계정을 분리한 환경에서는 새 객체의 소유자와 앱 권한을 확인한다. V29~V32는 아래 이미지 권한 적용 절차를 따른다.
 5. `flyway_schema_history`에서 새 버전이 `success`인지 확인한 뒤, 적용한 커밋으로 위 명령을 실행해 `spring-migrations.tree`를 갱신한다.
 6. 실패했던 이전 배포 run이 아니라 **기준을 갱신한 커밋의 배포 run(보통 최신 develop)** 을 다시 실행한다. 다른 커밋의 run은 tree가 달라 다시 실패한다.
+
+### 이미지 객체의 Spring 실행 권한
+
+마이그레이션 계정과 앱 실행 계정이 다르고 기본 권한 부여가 설정되지 않았다면, V29~V32만 적용해도 앱은 신규 객체를 사용할 수 없다. 신규 객체 소유자 또는 권한을 부여할 수 있는 계정으로 [`sql/image-app-privileges.sql`](sql/image-app-privileges.sql)을 별도 실행한다. 이 SQL은 스키마 버전을 추가하지 않으며 자동 배포에서 실행하지 않는다.
+
+아래는 DB 접속과 비밀번호를 승인된 환경 설정으로 준비한 뒤 실행하는 예다. `expected_db`는 실제 업무 DB명, `app_role`은 Spring 실행 계정으로 지정한다. 비밀번호를 명령 인자나 로그에 넣지 않는다.
+
+```bash
+psql -X -v expected_db=hops -v app_role=hops_spring_app -f deploy/ec2/sql/image-app-privileges.sql
+```
+
+스크립트는 대상 DB와 계정 존재를 확인하고 신규 테이블 9개·뷰 1개·함수 6개의 필요한 권한을 한 거래로 부여한다. 이력은 조회·추가, 현재 관계 교체는 조회·추가·삭제, 상태 관리 테이블은 조회·추가·수정을 허용한다. 결합 뷰의 행 잠금 조회에는 UPDATE도 부여한다. 실패하면 해당 거래를 되돌리며 이미 성공한 Flyway 버전을 되돌리는 작업은 하지 않는다. 기존 객체·PUBLIC 권한·기본 권한 정책은 변경하지 않는다.
+
+적용 뒤 앱 실행 계정의 이미지 조회와 필요한 DML 권한, 함수 실행 권한을 확인한다. V32의 `standard_request.publication_snapshot`에는 기존 테이블의 열 접근 권한이 적용되므로 기존 INSERT·UPDATE 권한도 확인한다. DB 마이그레이션·앱 권한·검증을 모두 마친 뒤 `spring-migrations.tree`를 갱신한다.
 
 ## P0 검색을 배포하는 환경
 
