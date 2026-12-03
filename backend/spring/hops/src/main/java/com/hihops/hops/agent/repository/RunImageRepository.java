@@ -21,6 +21,7 @@ public class RunImageRepository {
                 WHERE a.id = ? AND a.attachment_status = 'BOUND' AND a.owner_member_id = ?
                   AND m.id = ? AND m.inquiry_id = ? AND m.revision = ? AND m.sender_type = 'USER'
                   AND m.message_status = 'COMPLETED' AND m.deleted_at IS NULL AND a.content_sha256 = ?
+                  AND hops_image_guard_accepted(a.privacy_guard_version)
                 """, (rs, row) -> new ContentRef(rs.getString("content_sha256"), rs.getInt("byte_size")),
                 attachmentId, ownerId, messageId, inquiryId, messageRevision, digest)
                 .stream().findFirst();

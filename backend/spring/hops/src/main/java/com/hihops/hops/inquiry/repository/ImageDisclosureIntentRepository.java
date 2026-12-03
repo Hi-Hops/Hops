@@ -6,8 +6,6 @@ import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
-import com.hihops.hops.inquiry.privacy.ImagePrivacyProtector;
-
 import lombok.RequiredArgsConstructor;
 
 @Repository
@@ -22,8 +20,8 @@ public class ImageDisclosureIntentRepository {
                 SELECT a.id, ?, m.revision FROM inquiry_image_attachment_details a
                 JOIN message m ON m.id = a.message_id
                 WHERE a.id = ? AND a.message_id = ? AND a.owner_member_id = ?
-                  AND a.attachment_status = 'BOUND' AND a.privacy_guard_version = ?
-                """, operation, attachment, message, owner, ImagePrivacyProtector.VERSION);
+                  AND a.attachment_status = 'BOUND' AND hops_image_guard_accepted(a.privacy_guard_version)
+                """, operation, attachment, message, owner);
     }
 
     public List<Pending> lockPending(UUID inquiry, UUID owner) {

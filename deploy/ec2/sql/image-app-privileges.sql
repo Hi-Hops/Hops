@@ -52,6 +52,7 @@ TO :"app_role";
 -- 결합 뷰의 SELECT ... FOR UPDATE 조회에는 UPDATE 권한도 필요하다.
 GRANT SELECT, UPDATE ON TABLE public.inquiry_image_attachment_details TO :"app_role";
 
+GRANT EXECUTE ON FUNCTION public.hops_image_guard_accepted(TEXT) TO :"app_role";
 GRANT EXECUTE ON FUNCTION public.hops_image_disclosed(UUID, UUID, INT) TO :"app_role";
 GRANT EXECUTE ON FUNCTION public.hops_observation_reply_current(UUID, INT) TO :"app_role";
 GRANT EXECUTE ON FUNCTION public.hops_observation_matches(UUID, UUID, INT, UUID, UUID, INT, UUID, TEXT, TEXT, BOOLEAN)

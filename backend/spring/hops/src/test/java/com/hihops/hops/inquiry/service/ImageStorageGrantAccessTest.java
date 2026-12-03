@@ -47,7 +47,7 @@ class ImageStorageGrantAccessTest {
                 stored("BOUND", UUID.randomUUID(), hash, 3, true, true, null))) {
             denied(command, denied);
         }
-        denied(command, new ImageStorageGrantRepository.Stored("READY", null, hash, 3, "tesseract-local-v1", now, true, true));
+        denied(command, new ImageStorageGrantRepository.Stored("READY", null, hash, 3, true, now, true, true));
     }
 
     @Test
@@ -61,7 +61,8 @@ class ImageStorageGrantAccessTest {
     }
 
     private ImageStorageGrantRepository.Stored stored(String state, UUID message, String digest, long size, boolean active, boolean current, String guard) {
-        return new ImageStorageGrantRepository.Stored(state, message, digest, size, guard, now.plusSeconds(30), active, current);
+        return new ImageStorageGrantRepository.Stored(state, message, digest, size,
+                "tesseract-local-v1".equals(guard), now.plusSeconds(30), active, current);
     }
 
     private ImageStorageGrantCommand command(ImageStorageGrantCommand.Operation operation) {

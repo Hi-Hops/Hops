@@ -1,6 +1,13 @@
 -- 문의자 분석 정본과 담당자 공개본은 별도로 보존한다.
 ALTER TABLE standard_request ADD COLUMN publication_snapshot JSONB;
 
+-- 읽기 허용 버전은 현재 쓰기 버전과 분리한다. 새 정책 도입 시 검증한 이전 버전을 함께 유지할 수 있다.
+-- 알 수 없는 버전이나 NULL을 보호된 이미지로 인정하지 않는다.
+CREATE FUNCTION hops_image_guard_accepted(guard_version TEXT)
+RETURNS BOOLEAN LANGUAGE SQL STABLE AS $$
+    SELECT COALESCE(guard_version = ANY (ARRAY['tesseract-local-v1']::TEXT[]), FALSE);
+$$;
+
 -- 현재 공개·관찰·사례 검증은 최종 정의만 등록한다. 의존 함수부터 생성한다.
 CREATE FUNCTION hops_image_disclosed(image_id UUID, target_problem UUID, source_revision INT)
 RETURNS BOOLEAN LANGUAGE SQL STABLE AS $$
@@ -14,7 +21,7 @@ RETURNS BOOLEAN LANGUAGE SQL STABLE AS $$
         JOIN idempotency_key op ON op.operation_id = h.operation_id
         JOIN inquiry_problem p ON p.id = l.problem_id AND p.inquiry_id = i.id
         WHERE a.id = image_id AND p.id = target_problem AND m.revision = source_revision
-          AND a.privacy_guard_version = 'tesseract-local-v1' AND a.attachment_status = 'BOUND'
+          AND hops_image_guard_accepted(a.privacy_guard_version) AND a.attachment_status = 'BOUND'
           AND a.owner_member_id = i.requester_member_id AND i.deleted_at IS NULL
           AND owner.deleted_at IS NULL AND d.deleted_at IS NULL AND p.deleted_at IS NULL
           AND m.deleted_at IS NULL AND m.sender_type = 'USER' AND m.message_status = 'COMPLETED'
@@ -76,7 +83,7 @@ RETURNS BOOLEAN LANGUAGE SQL STABLE AS $$
           AND p.deleted_at IS NULL AND r.run_status = 'SUCCEEDED' AND r.task = 'INQUIRY_ANALYSIS'
           AND hops_observation_reply_current(o.id, o.observation_revision)
           AND (NOT p_require_disclosure OR (o.observation_state = 'CONFIRMED'
-              AND a.privacy_guard_version = 'tesseract-local-v1'
+              AND hops_image_guard_accepted(a.privacy_guard_version)
               AND EXISTS (SELECT 1 FROM image_observation_response response
                   JOIN idempotency_key operation ON operation.operation_id = response.operation_id
                   WHERE response.observation_id = o.id AND response.observation_revision = o.observation_revision
@@ -188,7 +195,7 @@ RETURNS BOOLEAN LANGUAGE SQL STABLE AS $$
         JOIN inquiry_problem p ON p.inquiry_id = i.id AND p.id = target_problem
         JOIN idempotency_key upload ON upload.operation_id = a.operation_id
         WHERE a.id = image_id AND m.revision = source_revision
-          AND a.attachment_status = 'BOUND' AND a.privacy_guard_version = 'tesseract-local-v1'
+          AND a.attachment_status = 'BOUND' AND hops_image_guard_accepted(a.privacy_guard_version)
           AND a.owner_member_id = owner.id AND owner.deleted_at IS NULL AND d.deleted_at IS NULL
           AND i.deleted_at IS NULL AND p.deleted_at IS NULL AND m.deleted_at IS NULL
           AND m.sender_type = 'USER' AND m.message_status = 'COMPLETED'

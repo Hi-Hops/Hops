@@ -42,7 +42,7 @@ public class ImagePrivacyProtector {
             BufferedImage image;
             byte[] opaque;
             try {
-                image = ImageRedactor.opaque(ImageNormalizer.decode(input));
+                image = ImageNormalizer.decodeOpaque(input);
                 opaque = ImageNormalizer.encode(image);
             } catch (IOException invalidImage) {
                 throw new IllegalArgumentException("이미지를 처리할 수 없습니다");

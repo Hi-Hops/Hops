@@ -5,6 +5,7 @@ import static com.hihops.hops.image.domain.ImageLimits.MAX_INPUT_BYTES;
 import static com.hihops.hops.image.domain.ImageLimits.MAX_OUTPUT_BYTES;
 import static com.hihops.hops.image.domain.ImageLimits.MAX_PIXELS;
 
+import java.awt.Color;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -28,15 +29,20 @@ public final class ImageNormalizer {
     }
 
     public static BufferedImage decode(byte[] input) throws IOException {
-        return decode(input, MAX_INPUT_BYTES);
+        return decode(input, MAX_INPUT_BYTES, false);
+    }
+
+    /** 문의 OCR은 정규화 단계에서 불투명 RGB를 만들어 전체 크기 복사본을 추가하지 않는다. */
+    public static BufferedImage decodeOpaque(byte[] input) throws IOException {
+        return decode(input, MAX_INPUT_BYTES, true);
     }
 
     /** 검증·재인코딩한 서버 출력은 원 입력보다 커질 수 있다. 기하 크기 제한은 동일하다. */
     public static BufferedImage decodeProcessed(byte[] input) throws IOException {
-        return decode(input, MAX_OUTPUT_BYTES);
+        return decode(input, MAX_OUTPUT_BYTES, false);
     }
 
-    private static BufferedImage decode(byte[] input, int maximumBytes) throws IOException {
+    private static BufferedImage decode(byte[] input, int maximumBytes, boolean opaque) throws IOException {
         if (input.length == 0 || input.length > maximumBytes) {
             throw new IllegalArgumentException("이미지 파일 크기가 허용 범위를 벗어났습니다");
         }
@@ -63,7 +69,16 @@ public final class ImageNormalizer {
                     throw new IllegalArgumentException("이미지를 읽을 수 없습니다");
                 }
                 BufferedImage clean = new BufferedImage(width, height,
-                        image.getColorModel().hasAlpha() ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB);
+                        !opaque && image.getColorModel().hasAlpha() ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB);
+                if (opaque) {
+                    var graphics = clean.createGraphics();
+                    try {
+                        graphics.setColor(Color.WHITE);
+                        graphics.fillRect(0, 0, width, height);
+                        graphics.drawImage(image, 0, 0, null);
+                    } finally { graphics.dispose(); image.flush(); }
+                    return clean;
+                }
                 int[] row = new int[width];
                 for (int y = 0; y < height; y++) {
                     image.getRGB(0, y, width, 1, row, 0, width);

@@ -59,7 +59,11 @@ V29는 `image_asset`과 `inquiry_image_attachment`를 처음부터 분리해 생
 
 PENDING의 저장 시도는 원장의 2분 임대로 구분한다. 활성 시도에는 다른 요청이 저장소를 중복 호출하지 않고 기존 PENDING 영수증을 반환한다. 중단된 시도는 임대가 끝난 뒤 같은 요청이 이어받는다. 요청 확인 기간(기본 24시간)이 지난 PENDING은 임대가 끝나면 EXPIRED로 전환하고 기존 객체 정리 경로를 사용한다. 늦은 저장 완료는 만료를 취소하지 않고 정리 완료 표식을 다시 비운다. 자동 정리는 `hops.image-attachments.enabled`와 `cleanup-enabled`가 모두 true인 기존 설정에서만 실행하며 BOUND는 제외한다. 브라우저의 같은 파일 재시도·명시적 확인 기간 만료 시 업로드 키 갱신 조건은 [전송 계약](../../../specs/contracts/WIRE_CONTRACT.md#미결합-이미지-업로드-재시도)을 따른다.
 
-문의 보호 정책은 `OcrEngine` 포트에 의존한다. `Tess4jOcrEngine`이 기한·취소·동시 실행을 제한하고 `Tess4jNativeOcr`이 Tess4J 5.21.0의 Java 네이티브 API로 `eng+kor`, PSM 11을 실행한다. 공통 파서는 기존 TSV 출력·좌표를 검증한다. 민감 영역 선택은 문의 정책, 픽셀 덮어쓰기는 공통 `ImageRedactor`의 책임이다. 원본·OCR 텍스트·외부 예외를 로그나 오류에 보존하지 않는다. AI 서버의 모델 전송 전 검사는 유지한다.
+문의 보호 정책은 `OcrEngine` 포트에 의존한다. `Tess4jOcrEngine`이 기한·취소·동시 실행을 제한하고 `Tess4jNativeOcr`이 Tess4J 5.21.0의 Java 네이티브 API로 `eng+kor`, PSM 11을 실행한다. 공통 파서는 기존 TSV 출력·좌표를 검증한다. 민감 영역 선택은 문의 정책, 픽셀 덮어쓰기는 공통 `ImageRedactor`의 책임이다. 원본·OCR 텍스트·외부 예외를 로그나 오류에 보존하지 않는다. AI 서버의 모델 전송 전 검사는 유지한다. 단어 경계를 보존한 문자열과 공백을 제거한 문자열을 함께 검사하며, Spring·AI 테스트는 `contracts/fixtures/ocr-sensitive-tokens.json`을 공유한다.
+
+브라우저는 최대 1600만 픽셀의 PNG/JPEG를 받아 긴 변 2560px·400만 픽셀 이하로 축소하고, PNG가 5 MiB를 넘으면 최대 두 번 더 축소한다. 서버는 클라이언트를 신뢰하지 않고 디코딩 전에 400만 픽셀 상한을 검사한다. OCR용 불투명 RGB는 정규화 중 만들어 추가 전체 이미지 복사를 줄인다. 공통 정규화 도구는 PNG/JPEG를 지원하지만 공개 업로드 API는 변환된 PNG만 받는다.
+
+V32의 `hops_image_guard_accepted`가 읽기 허용 가림 버전을 결정한다. 현재 쓰기 버전과 별개로 담당자·AI·서명 발급·공개 관계가 같은 허용 판정을 사용하며, NULL·미등록 버전은 거부한다. 새 정책을 도입할 때는 실제로 검증한 이전 버전을 함께 허용할지 결정한다.
 
 실행 이미지 콘텐츠 API는 `agent/internal`, 저장소 서명 발급 API는 `image/controller/internal`에 두며 기존 내부 URL과 전용 인증을 유지한다. 실행 참조 조회와 입력 검증은 `agent/repository`·`agent/service`, 티켓 파생 메시지 정책과 조회는 `ticket/service`·`ticket/repository`가 담당한다. 현재 서명 발급 권한 구현은 문의의 현재 출처와 보호 증명을 확인하며 `ImageStorageGrantAuthorizer` 포트로 공통 발급 서비스와 연결된다.
 

@@ -2,9 +2,11 @@
 
 import asyncio
 import io
+import json
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from PIL import Image, ImageDraw, ImageFont, PngImagePlugin
@@ -36,6 +38,24 @@ def tsv(words):
             for index, word in enumerate(words)
         )
     ).encode()
+
+
+@pytest.mark.parametrize(
+    "case",
+    json.loads(
+        (
+            Path(__file__).resolve().parents[3] / "contracts/fixtures/ocr-sensitive-tokens.json"
+        ).read_text(encoding="utf-8")
+    ),
+    ids=lambda case: case["id"],
+)
+def test_shared_sensitive_tokens_cover_private_words_and_preserve_safe_rows(case):
+    result = _redacted(png(), tsv(case["tokens"]), (400, 50))
+    with Image.open(io.BytesIO(result)) as image:
+        for index in case["sensitive"]:
+            assert image.getpixel((20 + index * 80, 20)) == (0, 0, 0)
+        if not case["sensitive"]:
+            assert result == png()
 
 
 @pytest.mark.parametrize(

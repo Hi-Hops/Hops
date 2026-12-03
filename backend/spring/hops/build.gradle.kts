@@ -64,6 +64,7 @@ tasks.withType<Test> {
     inputs.file("../../../contracts/agents/README.md")
     inputs.file("../../../docs/knowledge/packs/electronic-approval-v1/cases.json")
     inputs.file("../../../ai/evaluation/recommendations/electronic-approval-v1.json")
+    inputs.file("../../../contracts/fixtures/ocr-sensitive-tokens.json")
     System.getenv("HOPS_ASSISTANCE_EVAL_DIR")?.let { directory ->
         inputs.files("$directory/frames.json", "$directory/query-vectors.json", "$directory/evaluation-index.sql")
     }

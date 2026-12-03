@@ -11,7 +11,6 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 import com.hihops.hops.inquiry.domain.ImageAttachmentSource;
-import com.hihops.hops.inquiry.privacy.ImagePrivacyProtector;
 import com.hihops.hops.realtime.dto.TicketChangedEvent;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -40,8 +39,8 @@ public class ImageProblemLinkRepository {
     }
 
     public boolean guarded(UUID attachmentId) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT privacy_guard_version = ? FROM inquiry_image_attachment_details WHERE id = ?",
-                Boolean.class, ImagePrivacyProtector.VERSION, attachmentId));
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT hops_image_guard_accepted(privacy_guard_version) "
+                + "FROM inquiry_image_attachment_details WHERE id = ?", Boolean.class, attachmentId));
     }
 
     public List<UUID> knownProblems(UUID inquiryId, List<UUID> problemIds) {

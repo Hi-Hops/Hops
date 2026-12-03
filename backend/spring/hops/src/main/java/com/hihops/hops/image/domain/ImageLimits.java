@@ -5,6 +5,6 @@ public final class ImageLimits {
     public static final int MAX_INPUT_BYTES = 5 * 1024 * 1024;
     public static final int MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
     public static final int MAX_DIMENSION = 8192;
-    public static final long MAX_PIXELS = 16_000_000L;
+    public static final long MAX_PIXELS = 4_000_000L;
     private ImageLimits() { }
 }

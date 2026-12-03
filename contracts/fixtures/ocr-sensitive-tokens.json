@@ -1,0 +1,15 @@
+[
+  {"id":"row-before-phone","tokens":["1","010-1234-5678"],"sensitive":[1]},
+  {"id":"number-label-before-phone","tokens":["No.3","010-1234-5678"],"sensitive":[1]},
+  {"id":"row-before-resident-id","tokens":["2","900101-1234567"],"sensitive":[1]},
+  {"id":"year-after-phone","tokens":["010-1234-5678","2024"],"sensitive":[0]},
+  {"id":"split-phone","tokens":["010","1234","5678"],"sensitive":[0,1,2]},
+  {"id":"row-before-split-phone","tokens":["1","010","1234","5678"],"sensitive":[1,2,3]},
+  {"id":"year-after-resident-id","tokens":["900101-1234567","2024"],"sensitive":[0]},
+  {"id":"numbers-around-phone","tokens":["3","010-1234-5678","2024"],"sensitive":[1]},
+  {"id":"split-email","tokens":["demo.user","@","example.test"],"sensitive":[0,1,2]},
+  {"id":"split-secret","tokens":["password:","SYNTHETIC"],"sensitive":[0,1]},
+  {"id":"spaced-word-phone","tokens":["1 010-1234-5678"],"sensitive":[0]},
+  {"id":"safe-error","tokens":["Error","403"],"sensitive":[]},
+  {"id":"safe-long-number","tokens":["991010123456789"],"sensitive":[]}
+]

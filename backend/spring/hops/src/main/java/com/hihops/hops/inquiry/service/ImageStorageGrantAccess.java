@@ -11,7 +11,6 @@ import com.hihops.hops.global.exception.BusinessException;
 import com.hihops.hops.global.exception.ErrorCode;
 import com.hihops.hops.image.dto.ImageStorageGrantCommand;
 import com.hihops.hops.image.service.port.ImageStorageGrantAuthorizer;
-import com.hihops.hops.inquiry.privacy.ImagePrivacyProtector;
 import com.hihops.hops.inquiry.repository.ImageStorageGrantRepository;
 import com.hihops.hops.inquiry.repository.ImageStorageGrantRepository.Stored;
 
@@ -41,7 +40,7 @@ public class ImageStorageGrantAccess implements ImageStorageGrantAuthorizer {
             if (!"EXPIRED".equals(stored.state()) || stored.messageId() != null) throw unavailable();
             return;
         }
-        if (!stored.ownerActive() || !ImagePrivacyProtector.VERSION.equals(stored.guardVersion())) throw unavailable();
+        if (!stored.ownerActive() || !stored.guardAccepted()) throw unavailable();
         if (command.operation() == ImageStorageGrantCommand.Operation.PUT) {
             if (!"PENDING".equals(stored.state()) || stored.messageId() != null
                     || stored.size() != command.contentLength() || !stored.digest().equals(command.contentSha256())) throw unavailable();

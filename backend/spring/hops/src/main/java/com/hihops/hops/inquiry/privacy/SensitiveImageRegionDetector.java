@@ -19,9 +19,10 @@ final class SensitiveImageRegionDetector {
         List<ImageRegion> regions = new ArrayList<>();
         long area = 0;
         for (var line : lines) {
-            String text = line.stream().map(Word::text).collect(Collectors.joining());
-            if (text.length() > 4096) throw new IOException();
-            if (SensitiveTextMasker.mask(text).equals(text) && !containsEmail(text)) continue;
+            String spaced = line.stream().map(Word::text).collect(Collectors.joining(" "));
+            if (spaced.length() > 4096) throw new IOException();
+            String compact = spaced.replaceAll("\\s", "");
+            if (!sensitive(spaced) && !sensitive(compact)) continue;
             int left = line.stream().mapToInt(Word::x).min().orElseThrow();
             int top = line.stream().mapToInt(Word::y).min().orElseThrow();
             int right = line.stream().mapToInt(word -> word.x() + word.width()).max().orElseThrow();
@@ -31,6 +32,10 @@ final class SensitiveImageRegionDetector {
             regions.add(new ImageRegion(left, top, right - left, bottom - top));
         }
         return List.copyOf(regions);
+    }
+
+    private static boolean sensitive(String text) {
+        return !SensitiveTextMasker.mask(text).equals(text) || containsEmail(text);
     }
 
     private static boolean containsEmail(String text) {

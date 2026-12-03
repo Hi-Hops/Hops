@@ -17,6 +17,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.hihops.hops.agent.repository.ImageRunReferenceRepository;
+import com.hihops.hops.agent.repository.RunImageRepository;
 import com.hihops.hops.global.exception.BusinessException;
 import com.hihops.hops.global.exception.ErrorCode;
 import com.hihops.hops.inquiry.privacy.ImagePrivacyProtector;
@@ -34,6 +35,8 @@ class ImageQueryRepositoryTest {
     @Autowired ImageRunReferenceRepository runImages;
     @Autowired ImageAnalysisTargetRepository targets;
     @Autowired ImageAnalysisTargets analysisTargets;
+    @Autowired RunImageRepository contentImages;
+    @Autowired ImageStorageGrantRepository grants;
 
     private final UUID department = UUID.randomUUID();
     private final UUID owner = UUID.randomUUID();
@@ -124,6 +127,32 @@ class ImageQueryRepositoryTest {
         }
         jdbc.update("UPDATE message SET payload=jsonb_build_object('problemLinks',jsonb_build_array("
                 + "jsonb_build_object('problemId',?::text,'revision',1))) WHERE id=?", problem, message);
+    }
+
+    @Test
+    void 허용_버전을_확장해도_이전_이미지가_유지되고_AI와_발급_담당자가_같은_판정을_쓴다() {
+        assertThat(jdbc.queryForObject("SELECT hops_image_guard_accepted(NULL)", Boolean.class)).isFalse();
+        assertThat(jdbc.queryForObject("SELECT hops_image_guard_accepted('unknown')", Boolean.class)).isFalse();
+        assertThat(staffImages.list(inquiry, problem)).hasSize(1);
+        assertThat(grants.find(image).orElseThrow().guardAccepted()).isTrue();
+        assertThat(contentImages.readable(image, owner, message, inquiry, 1, "b".repeat(64))).isPresent();
+
+        jdbc.update("UPDATE image_asset SET processing_version='synthetic-v2' WHERE id=?", image);
+        assertThat(staffImages.list(inquiry, problem)).isEmpty();
+        assertThat(grants.find(image).orElseThrow().guardAccepted()).isFalse();
+        assertThat(contentImages.readable(image, owner, message, inquiry, 1, "b".repeat(64))).isEmpty();
+
+        // 이 테스트 거래 안에서만 검증용 새 버전을 허용한다. 종료 시 DDL도 롤백한다.
+        jdbc.execute("""
+                CREATE OR REPLACE FUNCTION hops_image_guard_accepted(guard_version TEXT)
+                RETURNS BOOLEAN LANGUAGE SQL STABLE AS $$
+                    SELECT COALESCE(guard_version = ANY(ARRAY['tesseract-local-v1','synthetic-v2']::TEXT[]), FALSE);
+                $$
+                """);
+        assertThat(jdbc.queryForObject("SELECT hops_image_guard_accepted('tesseract-local-v1')", Boolean.class)).isTrue();
+        assertThat(staffImages.list(inquiry, problem)).hasSize(1);
+        assertThat(grants.find(image).orElseThrow().guardAccepted()).isTrue();
+        assertThat(contentImages.readable(image, owner, message, inquiry, 1, "b".repeat(64))).isPresent();
     }
 
     @Test

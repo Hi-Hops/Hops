@@ -18,15 +18,15 @@ from hops_ai.harness.errors import ComponentNotReady, InputRejected
 from hops_ai.services.llm.client import LLMImage
 
 MAX_BYTES = 8 * 1024 * 1024
-MAX_PIXELS = 16_000_000
+MAX_PIXELS = 4_000_000
 MAX_OCR_BYTES = 1024 * 1024
 MAX_WORDS = 10_000
 MAX_WORD_CHARS = 256
 MAX_LINE_CHARS = 4096
 _EMAIL_RUN = re.compile(r"[a-z0-9._%+@-]+", re.IGNORECASE)
 _PATTERNS = (
-    re.compile(r"(?<!\d)01[016789][-]?\d{3,4}[-]?\d{4}(?!\d)"),
-    re.compile(r"(?<!\d)\d{6}[-]?[1-8]\d{6}(?!\d)"),
+    re.compile(r"(?<!\d)01[016789][ -]?\d{3,4}[ -]?\d{4}(?!\d)"),
+    re.compile(r"(?<!\d)\d{6}[ -]?[1-8]\d{6}(?!\d)"),
     re.compile(r"(?i)(?:비밀번호|패스워드|password|인증번호|otp)[:=][^,;]+"),
 )
 _COLUMNS = {
@@ -104,6 +104,31 @@ def _normalized(data: bytes) -> tuple[bytes, tuple[int, int]]:
         raise InputRejected("이미지를 가드레일에서 검증하지 못했습니다") from None
 
 
+def _sensitive_words(parts: list[str], separator: str) -> set[int]:
+    text = separator.join(parts)
+    if len(text) > MAX_LINE_CHARS:
+        raise ValueError
+    matches = _email_spans(text) + [
+        match.span() for pattern in _PATTERNS for match in pattern.finditer(text)
+    ]
+    intervals: list[tuple[int, int]] = []
+    for start, stop in sorted(matches):
+        if intervals and start <= intervals[-1][1]:
+            intervals[-1] = (intervals[-1][0], max(intervals[-1][1], stop))
+        else:
+            intervals.append((start, stop))
+    selected: set[int] = set()
+    offset = interval = 0
+    for index, part in enumerate(parts):
+        end = offset + len(part)
+        while interval < len(intervals) and intervals[interval][1] <= offset:
+            interval += 1
+        if interval < len(intervals) and intervals[interval][0] < end:
+            selected.add(index)
+        offset = end + len(separator)
+    return selected
+
+
 def _redacted(data: bytes, tsv: bytes, size: tuple[int, int]) -> bytes:
     """OCR 단어의 위치를 원본 좌표에 대조하고 탐지 문구가 걸친 단어를 불투명하게 덮는다."""
     lines: dict[tuple[int, ...], list[_Word]] = defaultdict(list)
@@ -130,27 +155,13 @@ def _redacted(data: bytes, tsv: bytes, size: tuple[int, int]) -> bytes:
         boxes: list[tuple[int, int, int, int]] = []
         redaction_area = 0
         for words in lines.values():
-            # OCR가 이메일·전화번호 안에 공백을 넣어도 같은 행에서 탐지한다.
+            # 토큰 경계를 유지한 검사와 OCR 내부 공백을 제거한 검사를 함께 적용한다.
             parts = [re.sub(r"\s", "", word.text) for word in words]
-            text = "".join(parts)
-            if len(text) > MAX_LINE_CHARS:
-                raise ValueError
-            matches = _email_spans(text) + [
-                match.span() for pattern in _PATTERNS for match in pattern.finditer(text)
-            ]
-            intervals: list[tuple[int, int]] = []
-            for start, stop in sorted(matches):
-                if intervals and start <= intervals[-1][1]:
-                    intervals[-1] = (intervals[-1][0], max(intervals[-1][1], stop))
-                else:
-                    intervals.append((start, stop))
-            offset = 0
-            interval = 0
-            for word, part in zip(words, parts, strict=True):
-                end = offset + len(part)
-                while interval < len(intervals) and intervals[interval][1] <= offset:
-                    interval += 1
-                if interval < len(intervals) and intervals[interval][0] < end:
+            sensitive = _sensitive_words(parts, "") | _sensitive_words(
+                [word.text for word in words], " "
+            )
+            for index, word in enumerate(words):
+                if index in sensitive:
                     x1, y1, x2, y2 = word.box
                     redaction_area += (min(size[0], x2 + 3) - max(0, x1 - 3)) * (
                         min(size[1], y2 + 3) - max(0, y1 - 3)
@@ -160,7 +171,6 @@ def _redacted(data: bytes, tsv: bytes, size: tuple[int, int]) -> bytes:
                     boxes.append(
                         (max(0, x1 - 3), max(0, y1 - 3), min(size[0], x2 + 3), min(size[1], y2 + 3))
                     )
-                offset = end
         with Image.open(io.BytesIO(data), formats=["PNG"]) as source:
             draw = ImageDraw.Draw(source)
             for box in boxes:

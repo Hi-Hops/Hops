@@ -77,7 +77,7 @@ EC2의 Spring 컨테이너는 Flyway를 실행하지 않는다(`SPRING_FLYWAY_EN
 psql -X -v expected_db=hops -v app_role=hops_spring_app -f deploy/ec2/sql/image-app-privileges.sql
 ```
 
-스크립트는 대상 DB와 계정 존재를 확인하고 신규 테이블 9개·뷰 1개·함수 6개의 필요한 권한을 한 거래로 부여한다. 이력은 조회·추가, 현재 관계 교체는 조회·추가·삭제, 상태 관리 테이블은 조회·추가·수정을 허용한다. 결합 뷰의 행 잠금 조회에는 UPDATE도 부여한다. 실패하면 해당 거래를 되돌리며 이미 성공한 Flyway 버전을 되돌리는 작업은 하지 않는다. 기존 객체·PUBLIC 권한·기본 권한 정책은 변경하지 않는다.
+스크립트는 대상 DB와 계정 존재를 확인하고 신규 테이블 9개·뷰 1개·함수 7개의 필요한 권한을 한 거래로 부여한다. 이력은 조회·추가, 현재 관계 교체는 조회·추가·삭제, 상태 관리 테이블은 조회·추가·수정을 허용한다. 결합 뷰의 행 잠금 조회에는 UPDATE도 부여한다. 실패하면 해당 거래를 되돌리며 이미 성공한 Flyway 버전을 되돌리는 작업은 하지 않는다. 기존 객체·PUBLIC 권한·기본 권한 정책은 변경하지 않는다.
 
 적용 뒤 앱 실행 계정의 이미지 조회와 필요한 DML 권한, 함수 실행 권한을 확인한다. V32의 `standard_request.publication_snapshot`에는 기존 테이블의 열 접근 권한이 적용되므로 기존 INSERT·UPDATE 권한도 확인한다. DB 마이그레이션·앱 권한·검증을 모두 마친 뒤 `spring-migrations.tree`를 갱신한다.
 

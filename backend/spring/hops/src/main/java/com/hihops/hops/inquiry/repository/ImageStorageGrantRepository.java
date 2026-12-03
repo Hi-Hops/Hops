@@ -18,7 +18,7 @@ public class ImageStorageGrantRepository {
     public Optional<Stored> find(UUID id) {
         return jdbc.query("""
                 SELECT a.attachment_status, a.message_id, a.content_sha256, a.byte_size,
-                    a.privacy_guard_version, a.expires_at,
+                    hops_image_guard_accepted(a.privacy_guard_version) AS guard_accepted, a.expires_at,
                     EXISTS (
                         SELECT 1 FROM member owner
                         JOIN department d ON d.id = owner.department_id
@@ -33,12 +33,12 @@ public class ImageStorageGrantRepository {
                     ) AS source_current
                 FROM inquiry_image_attachment_details a WHERE a.id = ?
                 """, (rs, index) -> new Stored(rs.getString("attachment_status"), rs.getObject("message_id", UUID.class),
-                        rs.getString("content_sha256"), rs.getLong("byte_size"), rs.getString("privacy_guard_version"),
+                        rs.getString("content_sha256"), rs.getLong("byte_size"), rs.getBoolean("guard_accepted"),
                         rs.getTimestamp("expires_at") == null ? null : rs.getTimestamp("expires_at").toInstant(),
                         rs.getBoolean("owner_active"), rs.getBoolean("source_current")), id).stream().findFirst();
     }
 
-    public record Stored(String state, @Nullable UUID messageId, String digest, long size, @Nullable String guardVersion, @Nullable Instant expiresAt,
+    public record Stored(String state, @Nullable UUID messageId, String digest, long size, boolean guardAccepted, @Nullable Instant expiresAt,
             boolean ownerActive, boolean sourceCurrent) { }
 
 }

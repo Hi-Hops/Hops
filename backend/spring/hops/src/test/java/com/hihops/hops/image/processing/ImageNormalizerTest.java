@@ -45,6 +45,25 @@ class ImageNormalizerTest {
     }
 
     @Test
+    void OCR용_정규화는_투명색을_흰_배경으로_합성한_RGB를_반환한다() throws IOException {
+        var image = new BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB);
+        image.setRGB(0, 0, 0x00123456);
+        image.setRGB(1, 0, Color.RED.getRGB());
+        var clean = ImageNormalizer.decodeOpaque(encode(image, "png"));
+        assertThat(clean.getType()).isEqualTo(BufferedImage.TYPE_INT_RGB);
+        assertThat(clean.getRGB(0, 0)).isEqualTo(Color.WHITE.getRGB());
+        assertThat(clean.getRGB(1, 0)).isEqualTo(Color.RED.getRGB());
+    }
+
+    @Test
+    void 압축된_이미지도_서버_픽셀_상한을_초과하면_읽지_않는다() throws IOException {
+        var image = new BufferedImage(4001, 1000, BufferedImage.TYPE_INT_RGB);
+        byte[] input = encode(image, "png");
+        assertThat(input.length).isLessThan(5 * 1024 * 1024);
+        assertThatThrownBy(() -> ImageNormalizer.decodeOpaque(input)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void 이미지의_텍스트_메타데이터를_보존하지_않는다() throws IOException {
         byte[] source = encode(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png");
         byte[] metadata = "Comment\0test-private-metadata".getBytes(StandardCharsets.ISO_8859_1);

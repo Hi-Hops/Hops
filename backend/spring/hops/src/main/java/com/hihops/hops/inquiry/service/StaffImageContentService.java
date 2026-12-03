@@ -23,9 +23,8 @@ public class StaffImageContentService {
     private final VerifiedImageReader images;
 
     public List<ImageAttachmentRef> list(Jwt jwt, UUID ticketId) {
-        var before = access.list(jwt, ticketId);
-        if (!before.equals(access.list(jwt, ticketId))) throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE);
-        return before.stream().map(item -> new ImageAttachmentRef(item.id(), "image/png", item.byteSize())).toList();
+        return access.list(jwt, ticketId).stream()
+                .map(item -> new ImageAttachmentRef(item.id(), "image/png", item.byteSize())).toList();
     }
 
     public byte[] content(Jwt jwt, UUID ticketId, UUID attachmentId) {
