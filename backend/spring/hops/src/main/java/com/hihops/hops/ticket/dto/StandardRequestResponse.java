@@ -2,17 +2,27 @@ package com.hihops.hops.ticket.dto;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Stream;
+
+import com.fasterxml.jackson.annotation.JsonInclude.Include;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 /** DATA_TYPES 신규 StandardRequest. 저장 JSONB와 외부 응답을 분리한다. */
 public record StandardRequestResponse(UUID id, UUID problemId, int inquiryVersion, String summary,
         List<EvidenceStatementResponse> confirmedFacts, List<EvidenceStatementResponse> assumptions, List<String> unknowns,
         UUID responsibleSystemCandidateId, List<UUID> responsibilityEvidenceIds, RequestDetailsResponse details,
         List<KnowledgeEvidenceResponse> knowledge) {
-    public record EvidenceStatementResponse(String text, List<UUID> sourceMessageIds, List<UUID> knowledgeEvidenceIds) {
+    public record EvidenceStatementResponse(String text, List<UUID> sourceMessageIds, List<UUID> knowledgeEvidenceIds,
+            @JsonInclude(Include.NON_EMPTY)
+            List<UUID> sourceImageObservationIds) {
+        public EvidenceStatementResponse(String text, List<UUID> sourceMessageIds, List<UUID> knowledgeEvidenceIds) {
+            this(text, sourceMessageIds, knowledgeEvidenceIds, List.of());
+        }
         public EvidenceStatementResponse {
             if (text == null || text.isBlank()) throw new IllegalArgumentException("사실 본문 누락");
             sourceMessageIds = List.copyOf(sourceMessageIds);
             knowledgeEvidenceIds = List.copyOf(knowledgeEvidenceIds);
+            sourceImageObservationIds = sourceImageObservationIds == null ? List.of() : List.copyOf(sourceImageObservationIds);
         }
     }
 
@@ -20,7 +30,7 @@ public record StandardRequestResponse(UUID id, UUID problemId, int inquiryVersio
             String expectedBehavior, String actualBehavior, String occurredAt, String currentWorkflow,
             String desiredChange, List<AcceptanceCriterionResponse> acceptanceCriteria) {
         public RequestDetailsResponse {
-            if (java.util.stream.Stream.of(taskOrScreen, requestedAccess, businessPurpose, expectedBehavior,
+            if (Stream.of(taskOrScreen, requestedAccess, businessPurpose, expectedBehavior,
                     actualBehavior, occurredAt, currentWorkflow, desiredChange)
                     .anyMatch(value -> value != null && value.isBlank())) {
                 throw new IllegalArgumentException("미확인 상세 값은 빈 문자열 대신 null이어야 한다");

@@ -64,7 +64,7 @@ export function SystemMessageRevision({
           {message.revisions.map((r) => (
             <div key={r.revisionNo}>
               <strong>{r.revisionNo}차 원문</strong>
-              <p>{r.content}</p>
+              <p>{r.content || '이미지만 첨부한 메시지'}</p>
             </div>
           ))}
         </details>

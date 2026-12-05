@@ -6,6 +6,8 @@ AI·검색·도구를 개발하거나 연결할 때는 [보안 개발 명세](SE
 
 ## 1. 개발 목표와 책임
 
+이미지 문의 확장은 [공동 입력 계약](../contracts/agents/README.md#이미지-공동-입력-확장)에서 시작한다. 기존 Inquiry의 문의 추출 요청에 텍스트와 이미지를 함께 전달하고, 관찰 출처·확인 상태를 후속 역할에 유지한다. 별도 이미지 분석 역할을 추가하지 않는다. 계약의 가산 필드·State·모델 기능·현재 임시 차단을 함께 전환하며 문서 갱신을 실행 연결 완료로 보고하지 않는다.
+
 MVP부터 모델 판단 기반 Supervisor와 Inquiry·Knowledge·Ticket·Curator를 연결한다. Inquiry는 대화·질문·문제 분리, Knowledge는 Vector·Neo4j 검색과 조건부 분석, Ticket은 표준 요청 및 책임 시스템 제안, Curator는 해결 기록의 사례 초안·기존 관계 후보 제안을 담당한다. Diagnosis는 별도 역할이 아니다. 모든 문의가 모든 역할을 실행하지 않는다.
 
 Python은 제안과 근거를 반환하고, Spring이 인증·권한·저장·배정·완료·승인·공개를 확정한다. 외부 대상 시스템의 조회 도구는 허용된 읽기 전용 Mock이다. HOPS 내부 지식 검색과 티켓 생성·조회는 아래 Spring REST 경로를 사용한다. 실행 코드는 모델의 선택을 허용 경로·시간·호출·토큰·재시도 범위로 제한한다. 실행 입출력은 공통·에이전트 계약을 따르며 현재 LLM 모델·실행 한도는 [AI 설정](../ai/src/hops_ai/settings.py), 검색 임베딩은 [QueryEmbedding](../backend/spring/hops/src/main/java/com/hihops/hops/knowledge/service/QueryEmbedding.java), 실행별 설정 방법은 [AI 실행 안내](../ai/README.md)를 확인한다. 호출·토큰 한도와 금액 예산은 구분한다.

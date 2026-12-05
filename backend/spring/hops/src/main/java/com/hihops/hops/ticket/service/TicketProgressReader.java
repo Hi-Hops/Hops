@@ -1,5 +1,6 @@
 package com.hihops.hops.ticket.service;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.UUID;
 
@@ -20,6 +21,8 @@ import com.hihops.hops.ticket.dto.ResolutionRequestResponse;
 import com.hihops.hops.ticket.repository.TicketEventRepository;
 import com.hihops.hops.ticket.repository.TicketProgressQueryRepository;
 
+import tools.jackson.databind.JsonNode;
+
 import lombok.RequiredArgsConstructor;
 
 /** 처리·확인·사례 생성의 저장 결과를 읽는다. GET에서 실행·저장·성공 상태를 만들지 않는다. */
@@ -31,12 +34,8 @@ public class TicketProgressReader {
     private final TicketStoredData data;
 
     public ResolutionRequestResponse resolution(Ticket ticket, List<TicketWorkLog> records) {
-        ResolutionRequestResponse result = null;
-        for (var event : events.findByTicketIdOrderByCreatedAtAscIdAsc(ticket.getId())) {
-            if (event.getAfterData() == null) continue;
-            var node = data.parse(event.getAfterData()).get("resolutionRequest");
-            if (node != null && !node.isNull()) result = data.value(node, ResolutionRequestResponse.class);
-        }
+        var history = resolutionHistory(ticket);
+        ResolutionRequestResponse result = history.isEmpty() ? null : history.getLast();
         if (result == null) {
             if (ticket.getConfirmRequestedAt() != null) unavailable();
             return null;
@@ -59,11 +58,7 @@ public class TicketProgressReader {
     public ResolutionRequestResponse resolution(TicketWorkLog record) {
         var ticket = record.getTicket();
         ResolutionRequestResponse result = null;
-        for (var event : events.findByTicketIdOrderByCreatedAtAscIdAsc(ticket.getId())) {
-            if (event.getAfterData() == null) continue;
-            var node = data.parse(event.getAfterData()).get("resolutionRequest");
-            if (node == null || node.isNull()) continue;
-            var request = data.value(node, ResolutionRequestResponse.class);
+        for (var request : resolutionHistory(ticket)) {
             if (record.getId().equals(request.sourceId())) result = request;
         }
         if (result == null || !ticket.getId().equals(result.ticketId())
@@ -74,6 +69,21 @@ public class TicketProgressReader {
             unavailable();
         }
         return result;
+    }
+
+    /** 요청 사이의 기존 이력 순서를 유지하되 같은 요청 안에서는 높은 revision의 응답을 보존한다. */
+    private List<ResolutionRequestResponse> resolutionHistory(Ticket ticket) {
+        var latest = new LinkedHashMap<UUID, ResolutionRequestResponse>();
+        for (var event : events.findByTicketIdOrderByCreatedAtAscIdAsc(ticket.getId())) {
+            if (event.getAfterData() == null) continue;
+            var node = data.parse(event.getAfterData()).get("resolutionRequest");
+            if (node == null || node.isNull()) continue;
+            var request = data.value(node, ResolutionRequestResponse.class);
+            var previous = latest.remove(request.id());
+            latest.put(request.id(), previous != null && previous.requestRevision() > request.requestRevision()
+                    ? previous : request);
+        }
+        return List.copyOf(latest.values());
     }
 
     public CaseGenerationResponse generation(Ticket ticket) {
@@ -126,7 +136,7 @@ public class TicketProgressReader {
         return new CaseGenerationResponse(run.getId(), run.getTriggerWorkLog().getId(), state, caseId, error);
     }
 
-    private boolean noReusableCase(AgentRun run, tools.jackson.databind.JsonNode validation) {
+    private boolean noReusableCase(AgentRun run, JsonNode validation) {
         if (validation == null) return false;
         if ("NO_REUSABLE_CASE".equals(validation.path("caseGenerationState").asString())) return true;
         // 별도 사례 저장 흐름은 적용 여부와 저장 자원 목록을 기록한다. 빈 자원만으로 성공을 추측하지 않는다.

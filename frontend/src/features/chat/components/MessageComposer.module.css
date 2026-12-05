@@ -59,8 +59,45 @@
   color: var(--color-text);
   font: inherit;
 }
-.bar > span:first-child {
+.toolbarLeft {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   margin-right: auto;
+  min-width: 0;
+}
+.bar .attachButton {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--control-height);
+  height: var(--control-height);
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+.bar .attachButton:not(:disabled):hover {
+  background: var(--color-primary-soft);
+  border-color: var(--color-primary-border);
+  color: var(--color-primary-strong);
+}
+.attachButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.count {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.keyboardHint {
+  white-space: nowrap;
+}
+.attachmentStatus {
+  color: var(--color-success);
+  font-size: var(--font-size-sm);
 }
 .bar button {
   min-height: var(--control-height-sm);
@@ -74,13 +111,13 @@
 .home textarea {
   min-height: 112px;
 }
-.home .bar button {
+.home .bar > button {
   min-height: var(--control-height);
   padding: var(--space-2) var(--space-4);
   background: var(--color-primary-strong);
   border-color: var(--color-primary-strong);
 }
-.home .bar button:not(:disabled):hover {
+.home .bar > button:not(:disabled):hover {
   background: var(--color-primary-strong);
   filter: brightness(0.92);
 }
@@ -105,15 +142,27 @@
 .helper {
   color: var(--color-text-muted);
   font-size: var(--font-size-sm);
+  margin: 0;
+  line-height: 1.5;
 }
 @media (max-width: 600px) {
   .bar {
     flex-wrap: wrap;
+    gap: var(--space-2);
   }
-  .bar > span:first-child {
-    flex-basis: 100%;
+  .bar select {
+    max-width: 120px;
+  }
+  .count {
+    display: none;
   }
   .notice {
     display: grid;
+  }
+}
+
+@media (max-width: 1100px) {
+  .keyboardHint {
+    display: none;
   }
 }

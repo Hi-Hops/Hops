@@ -22,6 +22,7 @@ from hops_ai.contracts.wire import (
     AiRunRequest,
     CaseProposal,
     GuideProposal,
+    ImageObservationProposal,
     KnowledgeEvidence,
     ProblemProposal,
     QuestionProposal,
@@ -79,6 +80,7 @@ class SupervisorState(TypedDict):
     # 비어 있으면 역할 단위 경로다. 채워진 문제의 결과는 산출물의 존재가 아니라 이 선택이 정한다.
     decisions: dict[str, str]
     questions: dict[tuple[str, str], QuestionProposal]
+    imageObservations: dict[str, ImageObservationProposal]
     evidence: dict[str, KnowledgeEvidence]
     guide: GuideProposal | None
     answer: str | None

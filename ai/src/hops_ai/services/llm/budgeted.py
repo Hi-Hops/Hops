@@ -35,6 +35,7 @@ class BudgetedLLMClient:
         rng: Callable[[], float] = random.random,
         ensure_active: Callable[[], None] | None = None,
         run_id: str | None = None,
+        sensitive: bool = False,
     ) -> None:
         self._inner = inner
         self._budget = budget
@@ -44,6 +45,7 @@ class BudgetedLLMClient:
         self._check_execution = ensure_active
         self._lock = asyncio.Lock()
         self._run_id = run_id
+        self._sensitive = sensitive
 
     def _ensure_active(self) -> None:
         """실행기 수명·취소 검사와 공통 예산 검사를 함께 적용한다."""
@@ -67,6 +69,7 @@ class BudgetedLLMClient:
                 input_limit = remaining if input_limit is None else min(remaining, input_limit)
             limited = replace(
                 request,
+                sensitive=request.sensitive or self._sensitive,
                 max_input_tokens=input_limit,
                 max_output_tokens=self._budget.limit_output_tokens(request.max_output_tokens),
             )

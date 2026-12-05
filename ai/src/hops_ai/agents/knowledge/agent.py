@@ -182,7 +182,16 @@ class SearchKnowledgeAgent:
         relations = await self._look_up_relations(call, target, services)
         # 판정을 먼저 한다: 판정이 인용한 근거로만 발췌해야 판정과 안내가 같은 문서를 가리킨다
         assessment = await self._assess(
-            target, hits, relations, services, asked_checks(state, target.problemRef, relations)
+            target,
+            hits,
+            relations,
+            services,
+            asked_checks(state, target.problemRef, relations),
+            [
+                item
+                for item in state["imageObservations"].values()
+                if item.problemRef == target.problemRef
+            ],
         )
         result = KnowledgeResult(
             invocationId=call.invocation_id,
@@ -293,6 +302,7 @@ class SearchKnowledgeAgent:
         relations: RelationNeighbors | None,
         services: SharedServices,
         asked: AskedChecks,
+        image_observations=(),
     ) -> Assessment | None:
         """검색 근거의 충분성 판정. 만들지 못하면 None(평가 없음)이며 흐름을 막지 않는다.
 
@@ -305,7 +315,7 @@ class SearchKnowledgeAgent:
                 target.problemRef,
                 [key for key in approved_questions(relations) if key not in asked.ids],
             )
-        payload = build_user_payload(target, hits, relations, asked)
+        payload = build_user_payload(target, hits, relations, asked, image_observations)
         # 질의의 단어·검색 점수만 달라지고 승인 근거·질문·확인 사실이 같으면 새 정보가 아니다.
         # 원문 전체·승인 참조·관계도 키에 포함하며 매 검색의 권한/digest 검증은 생략하지 않는다.
         canonical = json.loads(payload)
@@ -587,7 +597,12 @@ def _searchable_keywords(state: SupervisorState, problem: ProblemProposal) -> li
     if analysis is None:
         return []
     names = {name for system in state["input"].systems for name in (system.name, system.code)}
-    return [word for word in analysis.keywords if not any(name in word for name in names)]
+    from hops_ai.rules.analysis import validate_analysis
+
+    if analysis.imageKeywords:
+        validate_analysis(state, analysis, problem)
+    words = [*analysis.keywords, *[item.keyword for item in analysis.imageKeywords]]
+    return [word for word in words if not any(name in word for name in names)]
 
 
 def _guide_target(state: SupervisorState) -> ProblemProposal:
@@ -615,6 +630,8 @@ def _build_query(
         parts = details or [target.summary]
     else:
         parts = [target.summary, *details, *_recent_user_messages(state, target)]
+    # 확인된 화면 관찰은 원문과 구분된 출처를 유지한 사실이다. 같은 문제의 질의에만 사용한다.
+    parts += [fact.text for fact in target.facts if fact.sourceImageObservationIds]
 
     # 공개 범위는 서버가 확정한 값 그대로 쓴다. 직원 상담에 담당자 범위가 섞인 입력은
     # 실행 입력 검증이 이미 거부한다.

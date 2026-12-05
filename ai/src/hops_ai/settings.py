@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     # 프롬프트 계열별 모델(JSON, 예: {"knowledge.assessment": "gpt-6.1-terra"}). 비어 있으면 모든
     # 호출이 supervisor_model을 쓴다. 계열 이름은 services.llm.routing.PROMPT_FAMILIES다.
     role_models: dict[str, str] = Field(default_factory=dict)
+    # 실제 이미지 입력 지원을 확인한 모델 ID만 명시한다. 빈 값은 이미지 모델 호출을 거부한다.
+    image_models: list[str] = Field(default_factory=list)
+    image_inputs_enabled: bool = False
     ticket_tools_enabled: bool = True
     spring_base_url: str | None = None
     spring_service_token: SecretStr | None = Field(
@@ -127,6 +130,31 @@ class Settings(BaseSettings):
         from hops_ai.services.llm.routing import validate_role_models
 
         return validate_role_models(value)
+
+    @field_validator("image_models")
+    @classmethod
+    def _image_model_names(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)) or any(not item or item != item.strip() for item in value):
+            raise ValueError("image_models는 중복·빈 값 없는 정확한 모델 ID 목록이어야 합니다")
+        return value
+
+    @model_validator(mode="after")
+    def _image_runtime_configuration(self) -> "Settings":
+        if self.image_inputs_enabled:
+            from hops_ai.services.llm.routing import model_for
+
+            selected, _ = model_for(
+                "inquiry-extraction-v14", self.supervisor_model, self.role_models
+            )
+            if (
+                selected not in self.image_models
+                or not self.spring_base_url
+                or not self.spring_service_token
+            ):
+                raise ValueError(
+                    "이미지 입력에는 허용 모델·Spring 주소·서비스 인증 설정이 필요합니다"
+                )
+        return self
 
     @field_validator("spring_base_url", "spring_service_token", mode="before")
     @classmethod

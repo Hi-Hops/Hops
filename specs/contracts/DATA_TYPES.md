@@ -17,7 +17,7 @@ Spring–AI 내부 `AiResult`의 필드와 가산 필드 호환은 [에이전트
 
 - `Uuid`는 소문자 하이픈 UUID, `time`은 UTC RFC 3339 `Z` 시각, `int`는 JSON 정수다. JSON 필드는 camelCase다. 양의 정수 버전·순번은 1~2,147,483,647이며 page·질문 수는 0부터다.
 - 아래에 열거한 응답 키는 모두 존재한다. `?`는 키 생략이 아니라 `null` 허용을 뜻한다. 배열의 빈 값은 `[]`다. 권한 거부·조회 오류를 `null`/빈 배열 성공으로 바꾸지 않는다. 비공개 필드가 필요한 객체는 해당 API 자체를 거부한다.
-- 표의 `string`은 공백만인 값을 허용하지 않는 비어 있지 않은 문자열이다. 명시한 nullable 문자열의 미확인은 null이다. 사용자 입력은 1~4,000 Unicode 코드 포인트, 단독 surrogate·공백만인 입력은 거부하고 원문을 trim/절단하지 않는다. 공백 집합은 아래 기존 UserContent와 동일하게 유지한다.
+- 표의 `string`은 공백만인 값을 허용하지 않는 비어 있지 않은 문자열이다. 명시한 nullable 문자열의 미확인은 null이다. 사용자 텍스트 입력은 1~4,000 Unicode 코드 포인트, 단독 surrogate·공백만인 입력은 거부하고 원문을 trim/절단하지 않는다. 이미지 공동 입력 확장의 `content`만 아래 `MessageContent`의 조건부 빈 문자열 예외를 적용한다. 문의 생성·메시지 전송·정정에서는 저장 전 이메일·한국 휴대전화번호·주민등록번호 형태를 `[가림]`으로, 일부 명시적 비밀번호·인증번호 값을 `*`로 치환한다. 탐지되지 않은 개인정보나 인증 정보까지 보호한다는 의미는 아니다. 공백 집합은 아래 기존 UserContent와 동일하게 유지한다.
 - 추가 응답 필드는 무시할 수 있지만 필수 키·형식 오류는 INVALID_RESPONSE다. 미등록 상태는 안전한 미확인으로 표시하고 해당 변경 버튼을 비활성화한다. 없는 enum을 기존 성공 값으로 바꾸지 않는다.
 - 분석 입력 버전은 inquiryVersion, 메시지 정정은 revision, 업무 변경은 ticketRevision, 해결 응답은 requestRevision, 사례 문서는 caseVersion이다. 적용 시스템 버전은 별도 문자열 appliesToSystemVersion이다.
 
@@ -84,7 +84,7 @@ Spring–AI 내부 `AiResult`의 필드와 가산 필드 호환은 [에이전트
 | Problem | id:Uuid, inquiryId:Uuid, summary:string, intent:InquiryIntent, processingType:ProcessingType, reportedSystemId:Uuid?, reportedFeatureId:Uuid?, state:ProblemState, questionCount:int, guide:GuideAnswer?, creationResult:TicketCreationResult?, ticket:TicketSummary?, activeResolutionRequest:ResolutionRequest? | 문의자 조회용 투영. questionCount=0~5. WAITING_SYSTEM이면 reportedSystemId=null. 담당자 내부 StandardRequest는 반환하지 않음 |
 | GuideAnswer | messageId:Uuid, evidence:KnowledgeEvidence[] | 저장된 직원용 안내와 현재 공개 가능한 EMPLOYEE 근거만 반환 |
 | StandardRequest | id:Uuid, problemId:Uuid, inquiryVersion:int, summary:string, confirmedFacts:EvidenceStatement[], assumptions:EvidenceStatement[], unknowns:string[], responsibleSystemCandidateId:Uuid?, responsibilityEvidenceIds:Uuid[], details:RequestDetails, knowledge:KnowledgeEvidence[] | 확정 사실·추정·모델 제안은 별도 |
-| EvidenceStatement | text:string, sourceMessageIds:Uuid[], knowledgeEvidenceIds:Uuid[] | 확인 사실에는 실제 출처가 하나 이상 필요. 추정은 출처 없음을 허용 |
+| EvidenceStatement | text:string, sourceMessageIds:Uuid[], knowledgeEvidenceIds:Uuid[], sourceImageObservationIds?:Uuid[] | 확인 사실에는 실제 출처가 하나 이상 필요. 이미지 출처는 같은 문제의 현재 유효한 CONFIRMED 관찰만 허용. 생략은 []. 추정은 출처 없음을 허용 |
 | RequestDetails | taskOrScreen:string?, requestedAccess:string?, businessPurpose:string?, expectedBehavior:string?, actualBehavior:string?, occurredAt:string?, currentWorkflow:string?, desiredChange:string?, acceptanceCriteria:AcceptanceCriterion[] | 유형별 미확인도 null로 보존. 모르는 값을 접수 차단에 사용하지 않음 |
 | AcceptanceCriterion | text:string, confirmation:PROPOSED 또는 CONFIRMED, confirmedBy:Uuid? | PROPOSED이면 confirmedBy=null. 명시적 사람 확인 없이 CONFIRMED로 승격하지 않음 |
 | InquirySummary | id:Uuid, inquiryNumber:string, title:string, status:InquiryStatus, problemCount:int, ticketCount:int, pendingConfirmationCount:int, createdAt:time, updatedAt:time | 목록에서 담당자 내부 근거 제외 |
@@ -115,7 +115,7 @@ Spring–AI 내부 `AiResult`의 필드와 가산 필드 호환은 [에이전트
 | SearchResult | state:SearchState, evidence:KnowledgeEvidence[], error:ApiError? | EMPTY는 error=null·evidence=[]; ERROR는 error 필수. 부분 저장소 오류는 전체 ERROR로 보수 처리 |
 | CaseGeneration | id:Uuid, workRecordId:Uuid, state:GenerationState, caseId:Uuid?, error:ApiError? | SUCCEEDED에만 caseId 필수; 원 처리 기록당 한 작업 |
 | CaseSummary | id:Uuid, title:string, systemId:Uuid, latestCaseVersion:int, latestState:CaseVersionState, publishedVersions:int[], generationState:GenerationState, updatedAt:time | 담당 시스템 범위의 검토 목록. MVP의 publishedVersions는 [] 또는 현재 승인·공개 버전 하나 |
-| CaseVersion | id:Uuid, caseVersion:int, state:CaseVersionState, ticketId:Uuid, problemId:Uuid, workRecordId:Uuid, resolutionRequestId:Uuid, systemId:Uuid, caseType:CaseType, problemStatement:string, confirmedCause:string?, title:string, action:string, verification:string, applicability:string, limitations:string[], appliesToSystemVersion:string?, accessScope:AccessScope, origin:KnowledgeOrigin, confirmationOrigin:ConfirmationOrigin, sourceMessageIds:Uuid[], createdAt:time | 기존 resolved_case 현재 행을 투영. 원 처리 기록 고정, caseType/confirmedCause는 원 WorkRecord 값. 현재 DRAFT 편집 시 버전 증가·승인 뒤 읽기 전용. id는 resolved_case.id |
+| CaseVersion | id:Uuid, caseVersion:int, state:CaseVersionState, ticketId:Uuid, problemId:Uuid, workRecordId:Uuid, resolutionRequestId:Uuid, systemId:Uuid, caseType:CaseType, problemStatement:string, confirmedCause:string?, title:string, action:string, verification:string, applicability:string, limitations:string[], appliesToSystemVersion:string?, accessScope:AccessScope, origin:KnowledgeOrigin, confirmationOrigin:ConfirmationOrigin, sourceMessageIds:Uuid[], sourceImageObservationIds?:Uuid[], createdAt:time | 기존 resolved_case 현재 행을 투영. 원 처리 기록 고정, caseType/confirmedCause는 원 WorkRecord 값. 현재 DRAFT 편집 시 버전 증가·승인 뒤 읽기 전용. id는 resolved_case.id |
 | CaseApproval | caseId:Uuid, caseVersion:int, approvedBy:UserSummary, approvedAt:time | 해당 시스템 주담당자. 승인 내용 불변 |
 | IndexResult | jobId:Uuid, caseId:Uuid, caseVersion:int, store:IndexStore, state:IndexState, attempt:int, error:ApiError?, updatedAt:time | attempt≥1. 저장소별 같은 승인 버전 추적 |
 | CaseDetail | version:CaseVersion, approval:CaseApproval?, indexes:IndexResult[], publication:Publication | DRAFT에는 approval=null·indexes=[] |
@@ -127,9 +127,9 @@ Spring–AI 내부 `AiResult`의 필드와 가산 필드 호환은 [에이전트
 
 | 요청 타입 | 필드 | 조건 |
 |---|---|---|
-| InquiryCreateCommand | content:string, reportedSystemId:Uuid? | 선택하지 않아도 시작 가능 |
-| MessageSendCommand | expectedInquiryVersion:int, content:string, problemIds:Uuid[] | []는 분석으로 대상 식별. 이미 배정된 문제의 대상 불명확 메시지는 보완 대상을 확인 |
-| MessageReviseCommand | expectedInquiryVersion:int, expectedMessageRevision:int, content:string | URL의 messageId와 현재 문의 일치 |
+| InquiryCreateCommand | content:MessageContent, reportedSystemId:Uuid?, attachmentIds?:Uuid[], discloseAttachmentIds?:Uuid[] | 선택하지 않아도 시작 가능. 공개 목록은 이번 첨부의 중복 없는 부분집합이며 생략은 비공개. 아래 이미지 확장 조건 적용 |
+| MessageSendCommand | expectedInquiryVersion:int, content:MessageContent, problemIds:Uuid[], attachmentIds?:Uuid[], discloseAttachmentIds?:Uuid[], replyToMessageId?:Uuid | []는 분석으로 대상 식별. 공개 목록은 이번 첨부의 부분집합. 이미 배정된 문제의 대상 불명확 메시지는 보완 대상을 확인 |
+| MessageReviseCommand | expectedInquiryVersion:int, expectedMessageRevision:int, content:MessageContent | URL의 messageId와 현재 문의 일치. 첨부는 서버의 기존 메시지에서 확인 |
 | MessageProblemLinkCommand | expectedInquiryVersion:int, problemIds:Uuid[], newProblem?:boolean | 대기 중인 본인 메시지의 기존 문제 목록을 확정한다. 새 문제로 분석할 때는 newProblem=true와 빈 problemIds를 보낸다 |
 | SystemConfirmCommand | expectedInquiryVersion:int, systemId:Uuid | WAITING_SYSTEM 또는 아직 미확정인 분석 전 문제에만 허용 |
 | RunRetryCommand | expectedInquiryVersion:int | FAILED/TIMED_OUT이며 현재 활성 run일 때 새 run 생성 |
@@ -149,6 +149,38 @@ Spring–AI 내부 `AiResult`의 필드와 가산 필드 호환은 [에이전트
 물리 필드와 외부 enum·버전은 [DATA11절](../../docs/DATA.md#11-완성-erd-대조-결과와-병합-기준)에서 변환한다. ticketRevision은 DB version+1이고 프론트는 변환하지 않은 양의 버전을 왕복한다. Problem.state는 문제 저장 상태와 연결 티켓/확인/생성 결과를 합친 서버 투영이다.
 
 inquiryNumber/ticketNumber는 서버가 생성한 표시 번호(각 최대20자)이며 라우팅·멱등·권한 ID 대신 쓰지 않는다. Inquiry/Problem/Ticket/CASE title은 최대200 코드 포인트, reason/evidenceNote는 최대1,000, appliesToSystemVersion은 최대100이다. confirmedCause는 null 또는 최대4,000이며 추정 원인을 확인된 원인으로 저장하지 않는다. 새 필드도 모든 키 존재·nullable 규칙을 따른다.
+
+### 이미지 공동 입력 확장
+
+이 절은 작업 브랜치의 변경 목표다. 업로드·조회·확인 코드의 일부가 존재하지만 이미지 단독 입력과 Inquiry 공동 입력의 서비스 통합 완료를 뜻하지 않는다. 외부 명령·조회 필드는 이 절, 전송·오류는 WIRE 12.9, Spring–AI 입력·출력·State는 에이전트 계약에서 관리한다.
+
+- `MessageContent`는 null이나 생략을 허용하지 않는 문자열이다. 비어 있지 않으면 기존 UserContent의 1~4,000 코드 포인트·surrogate·공백 규칙을 적용한다. 정확히 `""`일 때만 첨부 조건으로 허용 여부를 결정하며, 공백만 있는 문자열을 빈 문자열로 자동 변경하지 않는다.
+- 문의 생성·전송의 `content=""`는 같은 명령에 유효한 첨부가 하나 이상 있고 서버가 소유권·READY·만료·미결합을 검사한 경우에만 허용한다. 첨부가 없으면 INVALID_INPUT이다. 첨부가 유효하지 않으면 기존 첨부 오류를 반환하며 이미지만 빼서 저장하지 않는다.
+- 정정에는 attachmentIds를 추가하지 않는다. 서버가 정정 대상 USER 메시지의 현재 첨부를 확인해 빈 문자열 허용 여부를 검사한다. 텍스트 단독 메시지를 빈 메시지로 만들 수 없다. 정정은 첨부 바이트·순서를 유지하며 이미지 교체는 새 메시지다. 과거 revision의 빈 본문도 원 메시지의 첨부 관계와 함께 해석한다.
+- 생성·전송의 `attachmentIds`는 생략하면 []이며 명시적 null·중복은 거부한다. 문의 전체 첨부는 최대 5장이고 메시지 내 요청 순서를 보존한다. 텍스트 단독 기존 요청도 수용한다. 서버·AI·프론트 판독기의 전환 전에는 이미지 단독 전송을 활성화하지 않는다.
+- `ChatMessage.content`와 `MessageRevision.content`에도 해당 USER 메시지의 첨부 조건부 빈 문자열 예외를 적용한다. AI 답변에는 이미지가 없으며 비어 있지 않은 본문을 유지한다. 이미지 단독 문의의 원문을 채우려고 임의 설명 문장을 저장하지 않는다.
+- 이미지 단독 첫 문의의 목록 제목은 서버 표시용 `이미지 문의`를 사용한다. 이는 메시지 content나 모델에 전달할 사용자 발언으로 추가하지 않는다. 빈 원문에 길이 0인 텍스트 근거 구간을 만들지 않으며 문제 ID 연결과 첨부 공개 관계를 구분한다.
+
+| 타입 | 필드·자료형 | 조건 |
+|---|---|---|
+| ImageAttachment | id:Uuid, mediaType:image/png, byteSize:int | 바이트 수는 양수. 파일명·S3 URL·버킷·key 제외 |
+| ImageAttachmentMetadata | ImageAttachment + state:PENDING / READY / BOUND / EXPIRED, createdAt:time, expiresAt:time?, messageId:Uuid?, linkRevision:int, problemIds:Uuid[], analysisRevision:int, analysisProblemIds:Uuid[] | 현재 소유자만 조회. READY에만 expiresAt, BOUND에만 messageId. 각 관계 revision은 0부터 시작 |
+| ImageUploadCommand | mediaType:image/png, dataBase64:string | 공통 requestId 포함. 준비된 PNG 바이트만 전송하며 본문·Base64를 로그/receipt에 보존하지 않음 |
+| ImageProblemLinkCommand | expectedInquiryVersion:int, expectedLinkRevision:int, problemIds:Uuid[], confirmImageDisclosure:boolean | 같은 문의의 중복 없는 문제 0~100개를 전체 교체. 비어 있지 않으면 confirmImageDisclosure=true. []는 공개 해제 |
+| ImageAnalysisTargetCommand | expectedInquiryVersion:int, expectedAnalysisRevision:int, problemIds:Uuid[] | 같은 문의의 중복 없는 문제 0~100개를 전체 교체. 공개 권한과 별도. []는 선택 해제 |
+| ImageAnalysisRunCommand | expectedInquiryVersion:int, expectedAnalysisRevision:int | 명시적으로 고른 이미지·현재 분석 대상의 새 실행. 실패한 과거 입력을 복사하지 않음 |
+| ImageObservationQuestion | observationId:Uuid, observationRevision:int, attachmentId:Uuid, problemId:Uuid, text:string, state:UNCONFIRMED / CONFIRMED / INCORRECT / UNKNOWN | text는 1~400 코드 포인트. 현재 문의자에게 공개 가능한 확인 요청만 반환 |
+| ImageObservationResponseCommand | expectedInquiryVersion:int, responses:{observationId:Uuid, expectedObservationRevision:int, decision:CONFIRMED / INCORRECT / UNKNOWN}[] | responses는 1~15개, 관찰 ID 중복 없음. 현재 문의 소유자·관찰 revision을 한 거래에서 검증 |
+
+`ResourceType`에 `IMAGE_ATTACHMENT`를 가산한다. `ChatMessage`는 선택적 `attachments:ImageAttachment[]`, `imageObservationQuestions:ImageObservationQuestion[]`를 갖는다. 이 두 가산 목록만 이전 생산자의 생략을 []로 읽고 명시한 null은 거부한다. 이미지 없는 기존 직렬화는 유지한다. 분석 대상·담당자 공개 관계와 업로드 제한·보존·정리는 이미지 설계 초안의 기존 제안을 따르며 공동 입력 자체가 공개 권한을 부여하지 않는다.
+
+소유자 메타데이터의 `problemIds`·`linkRevision`은 기존 명시적 공개 관계와 그 차수를 나타낸다. 별도 공개 선택이 없는 담당자용 가림 이미지의 자동 열람 여부는 이 목록의 비어 있음만으로 판단하지 않는다. 서버가 현재 티켓 담당자·보호 증명·현재 단일 문제 관계를 조회할 때 검사하며 상세 조건은 WIRE의 담당자 이미지 규칙을 따른다. 관찰 상태와 확인 사실의 공개 조건은 이 자동 열람으로 바꾸지 않는다.
+
+일반 채팅의 `replyToMessageId`는 입력을 시작할 때 화면에 보인 마지막 AI 메시지 ID다. 생략은 기존 메시지 전송과 같으며 명시적 null은 거부한다. 같은 요청 재확인에서는 원래 ID를 유지한다. 서버는 직전 미응답 AI 메시지·성공 실행·질문 묶음 하나·일반 requestedFields 없음·현재 관찰 하나·문제/원문 차수·화면에 표시된 질문을 대조한 경우에만 짧은 응답을 적용한다. `네`, `네 맞아요`, `맞아요`, `맞습니다` 등 명확한 긍정은 CONFIRMED, 짧은 명시적 부정은 INCORRECT, 불확실 응답은 UNKNOWN으로 저장한다. 추가 설명·의문형·새 첨부·여러 질문/관찰·기존 질문 메타데이터 누락·이전 답변은 자동 확인 없이 일반 USER 원문으로 처리한다. 매 이미지의 확인 질문이나 별도 응답 폼을 강제하지 않는다.
+
+확인 이력은 V40의 답변 USER 메시지/차수와 AI 질문 메시지 차수에 연결한다. 메시지 저장·관찰 응답·입력 버전 증가·상담 실행 접수는 같은 거래에서 한 번 수행하며 실패하면 함께 롤백한다. 확인 근거인 채팅을 정정하면 현재 파생 상태를 UNKNOWN으로 바꾸고 새 이력을 남긴다. 정정·삭제된 답변은 모델 문맥과 업무/사례 공개 근거에서 재사용하지 않는다. 원 이미지 열람 권한은 관찰 확인 상태와 별도로 검증한다.
+
+관찰의 CONFIRMED는 문의자가 관찰을 확인했다는 상태다. 실제 시스템의 상태·원인·해결을 확정하지 않는다. 이미지 유래 요약·검색어·표준 요청·답변·사례에 출처와 확인 상태를 유지하며 사용자 텍스트 인용으로 바꾸지 않는다. 개인정보 동의 체크박스를 전송 전제 조건으로 추가하지 않는다.
 
 ## 전환 전 데이터 프로필
 

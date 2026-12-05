@@ -10,6 +10,7 @@ from hops_ai.rules.proposals import (
     validate_statements,
     validate_ticket,
 )
+from hops_ai.supervisor.image_questions import bind_joint_image_questions
 from hops_ai.supervisor.state import SupervisorState, transition_phase
 from hops_ai.supervisor.validation import (
     ensure_active,
@@ -48,6 +49,12 @@ def compose_public_answer(state: SupervisorState) -> str:
         if state["replyKind"] == "THANKS":
             return "감사합니다. 다른 IT 문의가 있으시면 언제든 알려 주세요."
         if state["replyKind"] == "CLARIFY":
+            if any(message.imageAttachments for message in state["input"].messages):
+                return (
+                    "이미지에서 문의에 필요한 문구를 정확히 파악하지 못했어요. "
+                    "화면의 오류·안내 문구나 문의하려는 내용을 채팅으로 적어 주시겠어요? "
+                    "개인정보는 제외해 주세요."
+                )
             return "보내주신 내용을 정확히 파악하지 못했어요. 문의 내용을 조금 더 알려주시겠어요?"
         if state["input"].problems:
             return "안녕하세요. 이어서 문의 내용을 알려 주세요."
@@ -215,6 +222,23 @@ def finalize_result(state: SupervisorState) -> SupervisorState:
     if state["phase"] not in ("RUNNING", "FINALIZING") or state["activeRole"] is not None:
         raise OutputRejected("역할 실행을 마친 뒤에만 최종화할 수 있다")
     candidate = transition_phase(state, "FINALIZING")
+    image_proposals = []
+    if candidate["imageObservations"]:
+        note = "\n\n이미지 관찰 일부는 확인되지 않아 문의 내용으로 확정하지 않았어요."
+        bound = bind_joint_image_questions(
+            request,
+            list(candidate["questions"].values()),
+            list(candidate["imageObservations"].values()),
+            proposals=list(candidate["problems"].values()),
+            max_extra_chars=max(0, 4000 - len(compose_public_answer(candidate)) - len(note)),
+        )
+        candidate = {
+            **candidate,
+            "questions": {
+                (question.problemRef, question.bundleRef): question for question in bound.questions
+            },
+        }
+        image_proposals = list(bound.observations)
     _validate_final_state(candidate)
     validate_completion(candidate)
 
@@ -222,6 +246,8 @@ def finalize_result(state: SupervisorState) -> SupervisorState:
         if candidate["caseProposal"] is not None:
             raise OutputRejected("상담 결과에 사례 초안을 넣을 수 없다")
         body = compose_public_answer(candidate)
+        if any(observation.questionRef is None for observation in image_proposals):
+            body += "\n\n이미지 관찰 일부는 확인되지 않아 문의 내용으로 확정하지 않았어요."
         result = AiResult(
             contractVersion="hops-system-1",
             runId=request.runId,
@@ -247,6 +273,7 @@ def finalize_result(state: SupervisorState) -> SupervisorState:
             # 되묻기만 사용자 답을 기다린다. 인사·감사 응답은 처리 중인 문제의 완료를 막지 않는다.
             requiresFollowUp=is_reply(candidate) and candidate["replyKind"] == "CLARIFY",
             ticketCreationResults=list(candidate["ticketCreationResults"].values()),
+            imageObservations=image_proposals,
         )
     else:
         if (
@@ -275,5 +302,10 @@ def finalize_result(state: SupervisorState) -> SupervisorState:
 
     # 중첩 모델도 다시 검증하고 복사하여, 최종 결과와 작업 map의 가변 목록을 분리한다.
     result = AiResult.model_validate(result.model_dump(mode="json"))
+    if image_proposals:
+        try:
+            result.validate_image_observations_for(request)
+        except ValueError as error:
+            raise OutputRejected("이미지 관찰의 출처를 확인할 수 없다") from error
     candidate = {**candidate, "answer": result.answer, "finalResult": result}
     return transition_phase(candidate, "SUCCEEDED")

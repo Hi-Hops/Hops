@@ -11,7 +11,7 @@
   이 실행 안에서 새로 만든 질문은 실행을 끝내므로 같은 실행에서 이어 묻는 일은 없다.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from hops_ai.agents.inquiry.extraction import DETAIL_FIELDS
 from hops_ai.agents.inquiry.forms import (
@@ -23,6 +23,8 @@ from hops_ai.agents.inquiry.forms import (
     compose_from_prompts,
     plan_next,
 )
+from hops_ai.agents.inquiry.image_fields import readable_fields, text_gap_question
+from hops_ai.contracts.roles import ImageFieldHint
 from hops_ai.contracts.state import SupervisorState
 from hops_ai.contracts.wire import ProblemProposal, QuestionProposal
 from hops_ai.harness.errors import OutputRejected
@@ -57,10 +59,17 @@ def priority_fields(state: SupervisorState, ref: str) -> tuple[str, ...]:
     )
 
 
-def form_question_plan(state: SupervisorState, ref: str, *, searched: bool) -> QuestionPlan:
+def form_question_plan(
+    state: SupervisorState,
+    ref: str,
+    *,
+    searched: bool,
+    image_fields: Sequence[ImageFieldHint] = (),
+) -> QuestionPlan:
     """양식 필드만 보는 그 문제의 다음 질문 계획(ASK·COMPLETE·HANDOFF·OUT_OF_SCOPE).
 
-    필수 정보를 갖췄는지(COMPLETE)는 이 계획으로 판단한다. 확인 항목 질문은 필수 정보가 아니다.
+    업무 필수 정보의 COMPLETE 판단은 image_fields 없이 호출한다. 화면 판독은 질문을 고를 때만
+    넘기며 RequestDetails나 확인 사실을 채우지 않는다. 확인 항목 질문은 필수 정보가 아니다.
 
     Args:
         searched: 이번 실행에서 그 문제를 검색했는지. 검색했는데 답할 수 없으면 담당자 전달 필드를
@@ -70,7 +79,7 @@ def form_question_plan(state: SupervisorState, ref: str, *, searched: bool) -> Q
     original = next((item for item in state["input"].problems if item.id == ref), None)
     return plan_next(
         problem.intent,
-        _known(problem),
+        {**readable_fields(image_fields), **_known(problem)},
         system_known=problem.reportedSystemCandidateId is not None,
         system_names=[system.name for system in state["input"].systems],
         question_count=original.questionCount if original is not None else 0,
@@ -111,12 +120,22 @@ def question_plan(state: SupervisorState, ref: str, *, searched: bool) -> Questi
     - 양식 필드가 더 없으면(COMPLETE) 또는 이미 다 물었으면(HANDOFF) 확인 항목만 묻는다.
     - 질문 한도에 닿았으면 더 묻지 않는다. 한도와 순서는 코드가 정하고 모델이 바꾸지 못한다.
     """
-    plan = form_question_plan(state, ref, searched=searched)
+    analysis = state["analysis"].get(ref)
+    image_fields = analysis.imageFields if analysis is not None else ()
+    plan = text_gap_question(
+        form_question_plan(state, ref, searched=searched, image_fields=image_fields), image_fields
+    )
     if plan.action == "OUT_OF_SCOPE" or SYSTEM in plan.fields:
         return plan
     original = next((item for item in state["input"].problems if item.id == ref), None)
     if (original.questionCount if original is not None else 0) >= MAX_QUESTIONS_PER_PROBLEM:
         return plan
+    if plan.action != "ASK" and any(
+        item.problemRef == ref for item in state["imageObservations"].values()
+    ):
+        return QuestionPlan(
+            "ASK", text="화면에서 파악한 내용이 맞는지 아래 이미지 관찰을 확인해 주세요."
+        )
     checks = check_item_questions(state, ref)
     if not checks:
         return plan

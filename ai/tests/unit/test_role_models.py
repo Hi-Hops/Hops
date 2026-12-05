@@ -8,7 +8,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from hops_ai.services.llm.client import LLMMessage, LLMRequest
+from hops_ai.services.llm.client import LLMImage, LLMMessage, LLMRequest
 from hops_ai.services.llm.openai import OpenAIClient
 from hops_ai.services.llm.routing import (
     PROMPT_FAMILIES,
@@ -34,11 +34,12 @@ def request(prompt_version: str) -> LLMRequest:
 @pytest.mark.parametrize(
     ("version", "family"),
     [
-        ("knowledge.assessment.v6", "knowledge.assessment"),
-        ("curator-draft-v4", "curator-draft"),
+        ("knowledge.assessment.v7", "knowledge.assessment"),
+        ("curator-draft-v5", "curator-draft"),
         ("supervisor.decision.v10", "supervisor.decision"),
         ("knowledge.guide-excerpt.v1", "knowledge.guide-excerpt"),
         ("inquiry-extraction-v11", "inquiry-extraction"),
+        ("inquiry-extraction-v14", "inquiry-extraction"),
     ],
 )
 def test_the_family_is_the_prompt_version_without_its_number(version, family) -> None:
@@ -60,7 +61,7 @@ def test_every_prompt_the_runtime_sends_belongs_to_a_known_family() -> None:
 def test_a_family_without_an_assignment_uses_the_default_model() -> None:
     roles = {"knowledge.assessment": "big"}
 
-    assert model_for("knowledge.assessment.v6", "small", roles) == ("big", "none")
+    assert model_for("knowledge.assessment.v7", "small", roles) == ("big", "none")
     assert model_for("supervisor.decision.v10", "small", roles) == ("small", "none")
 
 
@@ -68,7 +69,7 @@ def test_a_model_may_name_its_reasoning_effort() -> None:
     # gpt-6.1-sol은 reasoning 강도 none을 거절한다. 모델마다 강도를 붙여 지정한다.
     roles = {"curator-draft": "gpt-6.1-sol:low"}
 
-    assert model_for("curator-draft-v4", "gpt-6-luna", roles) == ("gpt-6.1-sol", "low")
+    assert model_for("curator-draft-v5", "gpt-6-luna", roles) == ("gpt-6.1-sol", "low")
     assert model_for("curator-link-v1", "gpt-6-luna:none", roles) == ("gpt-6-luna", "none")
 
 
@@ -111,9 +112,9 @@ async def test_the_client_sends_each_call_to_its_familys_model() -> None:
         transport=httpx.MockTransport(handler),
     )
 
-    await client.generate(request("knowledge.assessment.v6"))
+    await client.generate(request("knowledge.assessment.v7"))
     await client.generate(request("supervisor.decision.v10"))
-    await client.generate(request("curator-draft-v4"))
+    await client.generate(request("curator-draft-v5"))
 
     assert sent == [
         ("gpt-6.1-terra", "none"),
@@ -125,3 +126,36 @@ async def test_the_client_sends_each_call_to_its_familys_model() -> None:
 def test_the_client_rejects_an_unknown_family() -> None:
     with pytest.raises(ValueError):
         OpenAIClient("sk-test", "gpt-6-luna", role_models={"typo": "gpt-6.1-terra"})
+
+
+async def test_image_calls_keep_role_routing_and_do_not_store_images() -> None:
+    sent = []
+
+    def handler(http_request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(http_request.content))
+        return httpx.Response(200, json=completed())
+
+    client = OpenAIClient(
+        "sk-test",
+        "default-model",
+        role_models={"inquiry-extraction": "vision-model:low"},
+        image_models=["vision-model"],
+        transport=httpx.MockTransport(handler),
+    )
+    await client.generate(
+        LLMRequest(
+            messages=[LLMMessage("user", "오류 화면", (LLMImage("image/png", b"fixture", True),))],
+            response_model=Reply,
+            max_output_tokens=100,
+            prompt_version="inquiry-extraction-v14",
+        )
+    )
+
+    assert len(sent) == 1
+    assert sent[0]["model"] == "vision-model"
+    assert sent[0]["reasoning"] == {"effort": "low"}
+    assert sent[0]["store"] is False
+    assert [part["type"] for part in sent[0]["input"][0]["content"]] == [
+        "input_text",
+        "input_image",
+    ]

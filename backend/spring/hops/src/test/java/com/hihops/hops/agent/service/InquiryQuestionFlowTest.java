@@ -1,6 +1,9 @@
 package com.hihops.hops.agent.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -8,10 +11,17 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -26,15 +37,23 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 
 import com.hihops.hops.agent.client.AgentRunClient;
+import com.hihops.hops.inquiry.service.ProblemQuestionWriter;
 import com.hihops.hops.ticket.dto.StandardRequestResponse.KnowledgeEvidenceResponse;
 import com.hihops.hops.ticket.dto.StandardRequestResponse.RequestDetailsResponse;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 
 /**
  * 질문·문제 제안 결과(problemProposals·questions)를 업무에 저장하고 다음 실행 입력에 돌려주는 흐름을 실제 테스트 DB로 확인한다.
@@ -62,6 +81,9 @@ class InquiryQuestionFlowTest {
 
     @MockitoBean
     private AgentRunClient client;
+
+    @MockitoSpyBean
+    private ProblemQuestionWriter problemWriter;
 
     private final UUID departmentId = UUID.randomUUID();
     private final UUID memberId = UUID.randomUUID();
@@ -104,6 +126,14 @@ class InquiryQuestionFlowTest {
 
     @Test
     void 질문_결과를_반영하면_문제와_요청서와_질문_묶음이_저장되고_질문_수가_오른다() throws Exception {
+        var applied = new AtomicReference<ProblemQuestionWriter.Applied>();
+        doAnswer(call -> {
+            var result = (ProblemQuestionWriter.Applied) call.callRealMethod();
+            applied.set(result);
+            return result;
+        }).when(problemWriter).apply(any(), any(),
+                any(), any(), any(),
+                nullable(String.class));
         UUID inquiryId = createInquiry("결재 문서가 안 열려요");
         UUID runId = runOf(inquiryId);
         UUID userMessage = userMessageOf(inquiryId);
@@ -118,6 +148,7 @@ class InquiryQuestionFlowTest {
         assertThat(problem).containsEntry("problem_status", "CLARIFYING").containsEntry("clarify_count", 1)
                 .containsEntry("agent_run_id", runId);
         UUID problemId = (UUID) problem.get("id");
+        assertThat(applied.get().problemIds()).containsExactly(Map.entry("new:p1", problemId));
         Map<String, Object> standard = jdbc.queryForMap("SELECT * FROM standard_request WHERE inquiry_problem_id=?", problemId);
         assertThat(standard).containsEntry("intent", "OBSERVED_SYMPTOM").containsEntry("work_type", "INVESTIGATION")
                 .containsEntry("inquiry_version", 1).containsEntry("agent_run_id", runId);
@@ -232,13 +263,13 @@ class InquiryQuestionFlowTest {
 
         UUID ticketRun = UUID.fromString(secondRunInput(inquiryId, "추가 오류 정보").path("runId").asString());
         jdbc.update("UPDATE agent_run SET run_status='RUNNING', started_at=now() WHERE id=?", ticketRun);
-        var ticketBody = (tools.jackson.databind.node.ObjectNode) jsonMapper.valueToTree(
+        var ticketBody = (ObjectNode) jsonMapper.valueToTree(
                 TicketCreationTestBodies.body(problemId.toString(), 4, correctedSystem, sourceId,
                         correction.codePointCount(0, correction.length())));
-        var ticketProposal = (tools.jackson.databind.node.ObjectNode) ticketBody.path("proposal");
+        var ticketProposal = (ObjectNode) ticketBody.path("proposal");
         ticketProposal.put("responsibleSystemCandidateId", systemId.toString());
         ticketProposal.putArray("evidenceIds").add(sourceId.toString());
-        ((tools.jackson.databind.node.ObjectNode) ticketProposal.path("standardRequestSnapshot"))
+        ((ObjectNode) ticketProposal.path("standardRequestSnapshot"))
                 .put("responsibleSystemCandidateId", systemId.toString());
         mockMvc.perform(post("/internal/v2/runs/" + ticketRun + "/ticket-creations")
                 .header("Authorization", "Bearer " + TicketCreationTestBodies.TOKEN)
@@ -508,7 +539,7 @@ class InquiryQuestionFlowTest {
         UUID runId = runOf(inquiryId);
         UUID userMessage = userMessageOf(inquiryId);
         Map<String, Object> proposal = proposal("new:p1", "OBSERVED_SYMPTOM", "INVESTIGATION", systemId, userMessage);
-        List<Object> questions = new java.util.ArrayList<>(List.of(question("new:p1", "b1", QUESTION, "taskOrScreen")));
+        List<Object> questions = new ArrayList<>(List.of(question("new:p1", "b1", QUESTION, "taskOrScreen")));
         Map<String, Object> snapshot = null;
         switch (invalid) {
             case "text-not-in-answer" -> questions.set(0, question("new:p1", "b1", "답변에 없는 질문입니다", "taskOrScreen"));
@@ -538,9 +569,9 @@ class InquiryQuestionFlowTest {
 
     @Test
     void 거부한_질문_결과는_사유_코드와_코드_위치를_로그로_남긴다() throws Exception {
-        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(
-                com.hihops.hops.inquiry.service.ProblemQuestionWriter.class);
-        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        var logger = (Logger) LoggerFactory.getLogger(
+                ProblemQuestionWriter.class);
+        var appender = new ListAppender<ILoggingEvent>();
         appender.start();
         logger.addAppender(appender);
         try {
@@ -574,9 +605,9 @@ class InquiryQuestionFlowTest {
         when(client.snapshot(sixth.toString())).thenReturn(snapshot(sixth, inquiryId, next.path("inquiryVersion").asInt(), QUESTION,
                 List.of(proposal(problemId.toString(), "OBSERVED_SYMPTOM", "INVESTIGATION", systemId, userMessageOf(inquiryId))),
                 List.of(question(problemId.toString(), "b6", QUESTION, "taskOrScreen"))));
-        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(
-                com.hihops.hops.inquiry.service.ProblemQuestionWriter.class);
-        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        var logger = (Logger) LoggerFactory.getLogger(
+                ProblemQuestionWriter.class);
+        var appender = new ListAppender<ILoggingEvent>();
         appender.start();
         logger.addAppender(appender);
         try {
@@ -644,7 +675,7 @@ class InquiryQuestionFlowTest {
 
         // AI가 티켓 도구(내부 API)로 이미 질문한 문제의 티켓을 만든다. 도구는 실행 중인 실행에만 쓸 수 있다
         jdbc.update("UPDATE agent_run SET run_status = 'RUNNING', started_at = now() WHERE id = ?", secondRun);
-        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+        mockMvc.perform(MockMvcRequestBuilders
                 .post("/internal/v2/runs/" + secondRun + "/ticket-creations")
                 .header("Authorization", "Bearer " + TicketCreationTestBodies.TOKEN)
                 .contentType(MediaType.APPLICATION_JSON)
@@ -746,9 +777,9 @@ class InquiryQuestionFlowTest {
         proposal.put("intent", intent);
         proposal.put("processingType", processingType);
         proposal.put("reportedSystemCandidateId", system == null ? null : system.toString());
-        proposal.put("facts", new java.util.ArrayList<>(List.of(Map.of("text", "결재 문서가 열리지 않는다",
+        proposal.put("facts", new ArrayList<>(List.of(Map.of("text", "결재 문서가 열리지 않는다",
                 "sourceMessageIds", List.of(sourceMessage), "knowledgeEvidenceIds", List.of()))));
-        proposal.put("assumptions", new java.util.ArrayList<>());
+        proposal.put("assumptions", new ArrayList<>());
         proposal.put("unknowns", List.of("화면"));
         proposal.put("details", new RequestDetailsResponse(null, null, null, null, "문서가 열리지 않음", null, null, null, List.of()));
         return proposal;
@@ -782,7 +813,7 @@ class InquiryQuestionFlowTest {
         result.put("guide", null);
         result.put("ticketProposals", List.of());
         result.put("caseProposal", null);
-        result.put("evidence", new java.util.ArrayList<>());
+        result.put("evidence", new ArrayList<>());
         result.put("error", null);
         result.put("requiresFollowUp", !questions.isEmpty());
         Map<String, Object> snapshot = new LinkedHashMap<>();
@@ -812,9 +843,9 @@ class InquiryQuestionFlowTest {
 
     private static String digestOf(String text) {
         try {
-            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
-                    .digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-        } catch (java.security.NoSuchAlgorithmException exception) {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(text.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException exception) {
             throw new IllegalStateException(exception);
         }
     }
@@ -851,6 +882,6 @@ class InquiryQuestionFlowTest {
     private MockHttpServletRequestBuilder as(MockHttpServletRequestBuilder request) {
         return request.with(jwt().jwt(token -> token.subject(memberId.toString())
                 .claim("departmentId", departmentId.toString()).claim("roles", List.of()).claim("policyRevision", 1)
-                .claim("primarySystemIds", List.of()).expiresAt(java.time.Instant.now().plusSeconds(600))));
+                .claim("primarySystemIds", List.of()).expiresAt(Instant.now().plusSeconds(600))));
     }
 }

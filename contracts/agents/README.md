@@ -263,7 +263,7 @@ SUCCEEDED INQUIRY_ANALYSIS는 answer가 있고 caseProposal=null이다. SUCCEEDE
 | AiError | code:INVALID_OUTPUT / SEARCH_UNAVAILABLE / TOOL_UNAVAILABLE / MODEL_UNAVAILABLE / DEADLINE_EXCEEDED / BUDGET_EXCEEDED / AUTH_CONTEXT_INVALID / SUPERSEDED / INDEX_UNAVAILABLE / UPSTREAM_PROTOCOL_ERROR / NOT_FOUND / CONFLICT / INVALID_REQUEST / RATE_LIMITED / SERVICE_UNAVAILABLE, message:string, retryable:boolean |
 | AccessContext | actorId:Uuid, purpose:EMPLOYEE_HELP / SYSTEM_WORK / CASE_DRAFT, systemIds:Uuid[], allowedDocumentScopes:EMPLOYEE / SYSTEM_STAFF[], policyRevision:int, retrievalScopes?:EMPLOYEE / SYSTEM_STAFF[] (옵션, 없으면 기본 프로필) |
 | ExecutionLimits | maxModelCalls:int, maxInputTokens:int, maxOutputTokens:int, maxToolCalls:int, maxRetries:int |
-| InputMessage | id:Uuid, revision:int, sequenceNo:int, sender:USER / AI, content:string, problemIds:Uuid[], createdAt:time |
+| InputMessage | id:Uuid, revision:int, sequenceNo:int, sender:USER / AI, content:string, problemIds:Uuid[], createdAt:time, reportedSystemId?:Uuid (선택 필드: 최초 USER 차수 revision=1, 현재 지원·접근 시스템만 허용. 생략은 미선택. 신규 문제의 허용 출처에 있는 단일 선택만 적용하고 기존 문제의 시스템은 유지) |
 | StandardRequestBody | summary:string, confirmedFacts:EvidenceStatement[], assumptions:EvidenceStatement[], unknowns:string[], responsibleSystemCandidateId:Uuid 또는 null, responsibilityEvidenceIds:Uuid[], details:RequestDetails, knowledge:KnowledgeEvidence[] |
 | InputProblem | id:Uuid, summary:string, intent:HOW_TO / ACCESS_REQUEST / OBSERVED_SYMPTOM / FEATURE_REQUEST / IMPROVEMENT_REQUEST / UNKNOWN / OUT_OF_SCOPE, processingType:KNOWLEDGE_QA / SERVICE_REQUEST / INVESTIGATION / INCIDENT / CHANGE_REQUEST / REVIEW_REQUIRED / OUT_OF_SCOPE, reportedSystemId:Uuid 또는 null, reportedFeatureId:Uuid 또는 null, state:ANALYZING / WAITING_USER / WAITING_SYSTEM / TICKET_PENDING / IN_SERVICE / WAITING_CONFIRMATION / RESOLVED / OUT_OF_SCOPE, questionCount:int, askedFields:string[], standardRequest:StandardRequestBody 또는 null, resolutionContext:ResolutionContext 또는 null, reportedSystemCorrectionMessageId:Uuid (선택) |
 | ExistingWorkItem | workItemId:Uuid, problemId:Uuid, inquiryVersion:int, outcome:PENDING / STORED / NOT_CREATED / UNKNOWN, ticketId:Uuid 또는 null |
@@ -285,7 +285,7 @@ SUCCEEDED INQUIRY_ANALYSIS는 answer가 있고 caseProposal=null이다. SUCCEEDE
 | AuthorizedKnowledgeRef | documentId:Uuid, documentVersion:int, kind:GUIDE / POLICY / RUNBOOK / CASE, accessScope:EMPLOYEE / SYSTEM_STAFF, contentDigest:string |
 | KnowledgeAuthorizationRequest | contractVersion:hops-system-1, requestId:Uuid, runId:Uuid, policyRevision:int, candidates:KnowledgeCandidate[] |
 | KnowledgeAuthorizationResponse | contractVersion:hops-system-1, requestId:Uuid, runId:Uuid, policyRevision:int, allowedRefs:AuthorizedKnowledgeRef[] |
-| ApprovedCaseBody | workRecordId:Uuid, resolutionRequestId:Uuid, approvedBy:Uuid, approvedAt:time, title:string, action:string, verification:string, applicability:string, limitations:string[], appliesToSystemVersion:string 또는 null, accessScope:EMPLOYEE / SYSTEM_STAFF, origin:SYNTHETIC / DEMO_VERIFIED / OPERATIONAL, confirmationOrigin:SYNTHETIC_PRESET / HOPS_USER, sourceMessageIds:Uuid[], entityLinks:EntityLink[], systemId:Uuid, confirmedCause:string 또는 null, problemStatement:string, caseType:RESOLUTION / IMPLEMENTATION |
+| ApprovedCaseBody | workRecordId:Uuid, resolutionRequestId:Uuid, approvedBy:Uuid, approvedAt:time, title:string, action:string, verification:string, applicability:string, limitations:string[], appliesToSystemVersion:string 또는 null, accessScope:EMPLOYEE / SYSTEM_STAFF, origin:SYNTHETIC / DEMO_VERIFIED / OPERATIONAL, confirmationOrigin:SYNTHETIC_PRESET / HOPS_USER, sourceMessageIds:Uuid[], sourceImageObservationIds?:Uuid[], entityLinks:EntityLink[], systemId:Uuid, confirmedCause:string 또는 null, problemStatement:string, caseType:RESOLUTION / IMPLEMENTATION |
 | IndexApplyRequest | contractVersion:hops-system-1, jobId:Uuid, caseId:Uuid, caseVersion:int, store:VECTOR / NEO4J, attempt:int, contentDigest:string, approvedCase:ApprovedCaseBody |
 | IndexApplySnapshot | contractVersion:hops-system-1, jobId:Uuid, caseId:Uuid, caseVersion:int, store:VECTOR / NEO4J, attempt:int, state:PENDING / RUNNING / SUCCEEDED / FAILED / UNKNOWN, contentDigest:string, error:AiError 또는 null, updatedAt:time |
 | CaseIndexSource | contractVersion:hops-system-1, caseId:Uuid, caseVersion:int, caseNumber:string, documentVersionId:Uuid, title:string, applicability:string 또는 null, content:string, contentDigest:string |
@@ -298,6 +298,58 @@ SUCCEEDED INQUIRY_ANALYSIS는 answer가 있고 caseProposal=null이다. SUCCEEDE
 - AiEvent.eventType별 payload는 각각 ProgressPayload/DeltaPayload/AiResult로 고정한다. DeltaPayload.messageId는 입력 answerMessageId와 같아야 하며 CASE_DRAFT에는 답변 조각을 발행하지 않는다.
 - ExistingWorkItem은 STORED에만 ticketId UUID이고 나머지는null이다. CaseProposal.reusable=true면 제목·문제 설명·조치·검증·적용 조건·공개 범위가 필수다. false면 본문·적용 버전·공개 범위는null, limitations/sourceMessageIds/entityLinks는[]다.
 - IndexApplySnapshot은 SUCCEEDED이면 error=null, FAILED이면 AiError 필수다. 나머지 상태의 error는 nullable이며 UNKNOWN을 반영 실패나 성공으로 확정하지 않는다.
+
+#### 이미지 공동 입력 확장
+
+이 절은 작업 브랜치의 변경 목표이며 기존 별도 관찰 호출과 기본 비활성 상태를 그대로 구현 완료로 인정하지 않는다. 제품 범위는 PRD, 외부 메시지·확인 DTO는 DATA_TYPES의 이미지 확장, 전송·호환은 WIRE 12.9를 따른다. 이미지 이해 역할은 기존 Inquiry에 포함하며 Supervisor와 네 전문 역할의 수를 늘리지 않는다.
+
+| 경계·타입 | 가산 필드·자료형 | 검증·의미 |
+|---|---|---|
+| InputMessage | imageAttachments?:InputImageRef[] | 생략은 []. USER만 허용, 메시지당/문의당 최대 5장, 첨부 ID 중복 없음. 메시지 내 순서 유지 |
+| InputImageRef | attachmentId:Uuid, digest:string, analysisProblemIds?:Uuid[] | digest는 SHA-256 소문자 hex 64자. 선택 문제는 같은 문의의 중복 없는 기존 문제 0~100개이며 생략은 [] |
+| AiRunRequest | imageObservationContext?:InputImageObservation[] | Spring이 현재 입력 범위·문제·출처 revision·확인 상태를 검증한 저장 관찰만 제공. 생략은 [], 최대 15개 |
+| AiRunRequest | publicationPolicy?:CONFIRMED_IMAGE_V1 | 서버가 이미지 영향을 받은 문의의 업무 공개 경계를 유지한다. 생략/null은 기존 경로이며, 첨부 제거·정정 뒤에도 정책을 해제하지 않는다 |
+| InputMessage | problemSpans?:{problemId:Uuid,spans:{start:int,end:int}[]}[] | 이미지 공개 정책에서 Spring이 현재 USER 원문의 문제별 허용 구간을 제공. Unicode 코드 포인트 [start,end), 문제당 정렬된 비중첩 구간 최대 20개·메시지당 문제 최대 100개. 생략은 []이며 기존 문제의 전체 원문 허용으로 해석하지 않는다 |
+| InputImageObservation | observationId:Uuid, observationRevision:int, attachmentId:Uuid, messageId:Uuid, messageRevision:int, problemId:Uuid, text:string, state:UNCONFIRMED / CONFIRMED / INCORRECT / UNKNOWN | ID는 저장된 관찰, revision은 양수, text는 1~400 코드 포인트. 같은 관찰 ID 중복 없음 |
+| InquiryResult | imageObservations?:ImageObservationProposal[] | 한 문의 추출 모델 응답에서 문제·검색 힌트와 함께 생성. 생략은 []. invocationId는 기존대로 실행기가 발급 |
+| ImageObservationProposal | observationRef:string, attachmentId:Uuid, messageId:Uuid, messageRevision:int, problemRef:string, text:string, questionRef:string 또는 null | observationRef는 실행 내 유일한 영문·숫자·하이픈 1~64자. text는 1~400 코드 포인트. 입력 이미지·메시지·revision 및 기존/현재 신규 문제를 참조 |
+| AiResult | imageObservations?:ImageObservationProposal[] | SUCCEEDED INQUIRY_ANALYSIS에만 허용. 이미지당 최대 3개·실행당 최대 15개. 실패·CASE_DRAFT는 [] |
+| EvidenceStatement | sourceImageObservationIds?:Uuid[] | 생략은 []. 이미지 관찰에 근거한 확인 사실의 저장 출처. 실제 입력의 CONFIRMED 관찰 ID만 허용하며 원문 인용과 구분 |
+| ProblemAnalysis | imageKeywords?:{keyword:string,observationRef:string}[] | 현재 Inquiry 관찰의 문구에 존재하는 검색어와 출처 ref. 텍스트 keywords와 합친 기존 개수·길이 제한 적용. 관찰을 사실로 승격하지 않음 |
+| ProblemAnalysis (AI 내부) | imageFields?:{field:taskOrScreen 또는 actualBehavior,attachmentId:Uuid,messageId:Uuid,messageRevision:int,text:string 또는 null}[] | 현재 이미지의 판독 항목을 질문 계획에만 사용. text는 같은 문제·출처의 유효 관찰 문구와 정확히 일치하며 null은 읽기 어려운 문구. 최대 30개, 첨부·field 중복 불가. Spring wire에는 전송하지 않음 |
+| CaseProposal | sourceImageObservationIds?:Uuid[] | 같은 문제의 현재 CONFIRMED 저장 관찰 출처. 생략은 [], 최대 15개. 이미지 단독 사례의 problemStatement는 확인 관찰 문구 그대로이며 조치·검증·원인은 원 WorkRecord만 사용 |
+| SupervisorState | imageObservations:Map<observationRef,ImageObservationProposal>, 초기 빈 map | Inquiry 출력 검증기만 반영. 같은 ref·같은 내용은 no-op, 다른 내용은 오류. 최종화에서 새 관찰 호출하지 않음 |
+
+위 선택적 가산 목록의 명시한 null은 거부한다. 이미지 없는 기존 요청·결과는 빈 목록을 생략해 기존 직렬화를 유지할 수 있다. 각 구현은 이 절의 목표 필드와 현재 수용 필드를 구분하며 구형 strict 소비자에 새 필드를 먼저 보내지 않는다.
+
+입력과 실행:
+
+1. InputMessage.content는 USER이고 imageAttachments가 있을 때 정확한 빈 문자열을 허용한다. 공백만인 문자열·단독 surrogate·4,000 코드 포인트 초과는 기존대로 거부한다. AI 메시지 본문은 비어 있을 수 없다. 첫 문의의 기존 문제가 없어도 이미지 단독 메시지를 입력에서 제거하지 않는다.
+2. Spring은 이미지 참조와 선택·메시지·정책 revision을 실행 스냅샷에 고정한다. AI는 `GET /internal/v2/runs/{runId}/image-attachments/{attachmentId}?inquiryVersion={version}`을 SPRING_SERVICE_TOKEN의 서비스 인증으로 호출한다. Spring은 실행 상태/기한·현재 문의/정책·정확한 입력 참조·소유권·digest를 검사하고 PNG를 반환한다. CASE_DRAFT에는 원본 이미지 조회를 허용하지 않는다. 사용자 제공 URL을 임의 조회하지 않는다.
+3. 이미지 조회·무결성·전송 전 가드레일을 마친 바이트를 Inquiry의 기존 문의 추출 요청에 메시지 텍스트·ID·revision·첨부 ID와 함께 넣는다. 바이트는 해당 run의 임시 실행 자원이며 State·wire 스냅샷·SSE·로그·본문 추적에 넣지 않는다. 모델 라우팅은 이미지 입력 지원 여부를 검증하고 모든 호출/재시도/이미지 토큰을 기존 누적 한도·취소·기한에 포함한다.
+4. 별도 선행 관찰 모델 호출을 기본으로 하지 않는다. Supervisor·후속 역할에 모두 원본을 반복 전송하지 않으며 해당 작업에 필요한 구조화 결과와 출처를 제공한다. 다른 역할·별도 질문 문장 생성 등 기존 호출 수를 1회로 제한하는 변경은 아니다.
+
+추출·병합·소비:
+
+1. Inquiry는 텍스트 필드의 기존 실제 인용 검증을 유지한다. 현재 이미지에서 읽은 내용을 텍스트 quote로 제출하거나 confirmedFacts에 넣지 않고 미확인 ImageObservationProposal로 반환한다. 현재 모델의 확신을 사용자 확인으로 바꾸지 않는다.
+2. 이미지 단독 신규 문제도 제안할 수 있다. 신규 problemRef는 같은 Inquiry 결과의 실제 문제 제안에 있어야 하며 해당 입력 이미지의 출처로 검증한다. 기존 텍스트 인용이 없다는 이유만으로 이미지 문제를 누락하지 않는다. 명시적으로 다른 기존 문제에 분석 대상을 지정한 이미지를 새 문제나 다른 문제에 사용하지 않는다. 복합 화면의 관계가 모호하면 필요한 확인을 요청한다.
+3. Inquiry 출력 병합 시 관찰의 입력 참조·선택 문제 범위·개수·문구·문제 존재를 검증한다. questionRef가 있으면 같은 문제의 실제 질문 bundleRef를 가리키고 answer에도 질문을 포함한다. 같은 관찰의 중복 반환으로 질문 수·관찰이 증가하지 않게 한다. 텍스트와 이미지가 충돌하면 두 출처와 불확실성을 보존하고 기존 문제별 질문 한도 안에서 확인한다.
+4. Spring은 최종 결과의 현재 버전·참조를 다시 검증하고 새 관찰을 UNCONFIRMED로 저장한다. CONFIRMED도 문의자가 관찰을 확인했다는 사실이다. 같은 첨부·원 메시지 revision·문제·문구의 저장 관찰을 새 미확인 관찰/질문으로 반복 생성하지 않는다. 다음 실행의 imageObservationContext는 Spring이 현재 유효한 저장 상태로 구성한다. INCORRECT·UNKNOWN·정정 전 관찰을 확인 사실로 사용하지 않는다.
+5. 확인된 관찰을 사실로 사용할 때 sourceImageObservationIds로 출처를 보존한다. AI와 Spring은 같은 문제·허용된 현재 메시지 revision·실제 CONFIRMED 상태를 검사한다. 확인 사실의 출처는 sourceMessageIds / knowledgeEvidenceIds / sourceImageObservationIds 중 하나 이상이어야 한다. 이미지에 없는 사실이나 실제 장애·원인·업무 성공을 출처 ID만으로 인정하지 않는다. 현재 AI 구현은 확인 관찰의 정확한 text와 일치하는 사실만 허용한다. 이미지 유래 입력이 있으면 원본 바이트가 없는 후속 텍스트 모델 호출도 store=false와 외부 본문 추적 억제를 적용한다.
+6. Knowledge는 이미지 검색어의 관찰 참조·문구를 검증하고 검색 힌트로만 쓴다. Ticket은 사실·미확인 관찰을 구분해 표준 요청을 제안하고, Spring은 저장된 관찰 출처와 공개 권한을 확인한다. Curator는 원본 이미지를 받지 않고 허용된 확인 정보와 처리 기록을 사용한다. CASE_DRAFT의 이미지 단독 원문은 가짜 텍스트로 만들지 않으며 messages에서 제외할 수 있다. 이 경우 Spring이 원 메시지의 현재 revision·첨부 소유권·문제별 공개 범위를 DB에서 검증한 imageObservationContext만 제공하고 AI는 원 기록의 문제·확인 상태·인용 문구를 다시 검사한다. sourceMessageIds는 사용자 텍스트 인용만, sourceImageObservationIds는 저장 관찰만 가리킨다. 이미지 유래 후속 AI 답변·요약·사례도 출처와 현재 접근 범위를 검증하며 원본 공개 선택을 파생 정보의 전 직원 공개로 확장하지 않는다.
+7. 이미지 누락·조회/digest/권한 실패, 잘못된 출력·모델/예산/시간 오류를 이미지 없는 정상 실행으로 대체하지 않는다. 기존 AiError와 종료 상태를 사용하고 새 제안을 적용하지 않으며 기존 저장 업무는 보존한다. 판독이 불명확한 정상 이미지와 이미지 조회/모델 실패는 구분한다.
+
+내부 모델 추출 스키마는 이 역할 결과를 만들기 위한 구현 세부다. 모델이 신규 문제의 인덱스 등 임시 참조를 반환하면 실행기가 검증 후 problemRef로 연결하고, 임시 인덱스를 Spring 저장 ID로 사용하지 않는다. 이 확장의 소비자·생산자와 개인정보 가드레일 연결 검증을 마치기 전 기존 이미지 실행·티켓 차단을 단순 해제하지 않는다.
+
+현재 추출 스키마의 `imageFields`는 문제·첨부·양식 항목과 관찰 인덱스를 연결한다. 읽지 못한 문구는 관찰을 만들지 않고 null 인덱스로 표시한다. Inquiry와 Supervisor는 입력 출처·현재 revision·문제 범위·중복·관찰 문구를 대조한다. `ProblemAnalysis.imageFields`는 기존 State.analysis 안의 내부 제안이며 RequestDetails·확인 사실·업무 필수 정보 확보 또는 공개 권한을 바꾸지 않는다. 읽은 항목은 일반 누락 질문에서 생략하고 읽기 어려운 항목만 개인정보를 제외한 채팅 보완으로 요청한다. 이미 답했거나 물었거나 모른다고 한 항목은 반복하지 않으며 부정·보류된 저장 관찰은 질문 생략에 사용하지 않는다. 같은 문제의 동일 관찰 확인 문구는 한 번만 표시하고 출처는 각각 유지한다. 문제별 질문 5회와 기존 오류·공개 경계는 유지한다.
+
+업무 공개는 문의자 분석 정본과 별도로 구성한다. `CONFIRMED_IMAGE_V1`에서 Ticket의 모델 입력과 공개 요청서는 해당 문제의 허용 USER 인용 구간·현재 CONFIRMED 관찰만 사용하며 원 Inquiry의 자유 요약·미확인 화면 문구·다른 문제의 원문을 복사하지 않는다. 신규 문제의 USER 출처는 `problemIds=[]`인 미연결 메시지만 허용하며 `new:` 참조로 기존 문제의 구간 제한을 우회하지 않는다. 인용 검색과 최종 `messageLinks`도 허용 구간 안에서 수행한다. 질문·가이드의 신규 메시지 연결은 실제 인용 구간만 저장하고 전체 원문으로 확장하지 않는다.
+
+담당자의 첨부 열람은 위 확인 사실 투영과 분리한다. 현재 책임 시스템 주담당자에게는 저장 보호 증명이 있고 해당 티켓 문제와의 현재 관계가 하나로 검증된 가림 PNG를 별도 공개 선택 없이 제공한다. 이미지별 분석 대상이 있으면 그 이력을 먼저 검증하고, 없으면 현재 저장 관찰의 단일 문제 관계, 그마저 없으면 현재 메시지 차수의 단일 문제 관계를 사용한다. 모호하거나 증명이 깨진 관계는 넓은 메시지 관계로 우회하지 않는다. 과거 USER_CONFIRMED 공개/철회 이력이 있으면 기존 명시적 관계 검증을 우선하며 자동 관계로 덮어쓰지 않는다. 이미지의 열람이 관찰 확인·확인 사실·사례 공개나 원문 전체 열람을 허용하지 않는다. 무가림 원본 제공 경로는 추가하지 않는다.
+
+Ticket 생성 명령의 `problem`은 기존 사실·상세·서버 확인 수용 조건을 보존한 문의자 정본이고 `proposal.standardRequestSnapshot`은 별도 공개본이다. Spring은 공개 사실·정형 요약/제목과 USER 인용에 근거한 상세·기존 서버 CONFIRMED 수용 조건을 검증해 `standard_request.publication_snapshot`에 추가 저장한다. 문의자는 정본을 읽고 담당자·관리자·추천·Curator는 공개용 경로를 사용한다. 관찰 재확인은 현재 같은 문제·문구·원문 revision·보호 처리·실제 응답 이력이 유효하면 티켓에서 계속 사용할 수 있다. 철회된 관찰은 공개 제목·요약·상세에서 제외하며 티켓 권한·배정·처리 기록과 저장 스냅샷은 보존한다. 공개 출처가 없으면 고정 문의 문구를 사용하고 private 정본으로 되돌아가지 않는다.
+
+Curator는 같은 문제의 공개 USER 구간·CONFIRMED 관찰·실제 WorkRecord만 받는다. 사례 메타데이터는 모델 입력에 영향을 준 전체 관찰의 불변 출처를 보존한다. 검토·승인·색인 원본·양쪽 검색은 현재 출처를 다시 검사하고 관찰/원문 차수·확인 이력·보호 처리가 달라진 기존 승인본을 숨긴다. 승인본을 동적으로 고치거나 업무 기록을 삭제하지 않는다. 관찰 응답은 문의 버전을 올리고 동일 명령의 멱등성을 유지하며 기존 상담 접수·취소·대상·배정 규칙으로 재분석을 잇는다. 질문 5회 한도 후에는 미확인 화면 문구를 업무에 옮기지 않는다.
 
 ### S3. SupervisorState 필드와 변경 권한
 

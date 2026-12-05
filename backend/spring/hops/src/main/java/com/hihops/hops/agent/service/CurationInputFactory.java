@@ -8,8 +8,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Predicate;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -17,31 +17,33 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import com.hihops.hops.agent.domain.AgentRun;
-import com.hihops.hops.agent.dto.AiRunRequest;
 import com.hihops.hops.agent.dto.AiRunRequest.AccessContext;
 import com.hihops.hops.agent.dto.AiRunRequest.ExistingWorkItem;
+import com.hihops.hops.agent.dto.AiRunRequest.InputMessage;
 import com.hihops.hops.agent.dto.AiRunRequest.InputProblem;
 import com.hihops.hops.agent.dto.AiRunRequest.StandardRequestBody;
-import com.hihops.hops.agent.dto.AiRunRequest.InputMessage;
+import com.hihops.hops.agent.dto.AiRunRequest;
 import com.hihops.hops.inquiry.domain.Message;
 import com.hihops.hops.inquiry.domain.SenderType;
 import com.hihops.hops.inquiry.repository.MessageRepository;
 import com.hihops.hops.inquiry.repository.StandardRequestRepository;
 import com.hihops.hops.itsystem.service.ItSystemService;
 import com.hihops.hops.relation.service.RelationLinkCandidateReader;
-import com.hihops.hops.ticket.domain.TicketWorkLog;
 import com.hihops.hops.ticket.domain.Ticket;
+import com.hihops.hops.ticket.domain.TicketWorkLog;
+import com.hihops.hops.ticket.dto.ResolutionRequestResponse;
+import com.hihops.hops.ticket.dto.StandardRequestResponse.KnowledgeEvidenceResponse;
+import com.hihops.hops.ticket.dto.StandardRequestResponse;
+import com.hihops.hops.ticket.dto.WorkRecordResponse;
 import com.hihops.hops.ticket.repository.TicketEventRepository;
 import com.hihops.hops.ticket.repository.TicketWorkLogRepository;
 import com.hihops.hops.ticket.service.RelatedMessageProjector;
-import com.hihops.hops.ticket.dto.ResolutionRequestResponse;
-import com.hihops.hops.ticket.dto.StandardRequestResponse.KnowledgeEvidenceResponse;
-import com.hihops.hops.ticket.dto.WorkRecordResponse;
 import com.hihops.hops.ticket.service.TicketKnowledgeReader;
 import com.hihops.hops.ticket.service.TicketStandardRequestReader;
 import com.hihops.hops.user.domain.Member;
 
 import lombok.RequiredArgsConstructor;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -82,6 +84,7 @@ public class CurationInputFactory {
     private final StandardRequestRepository standardRequestRows;
     private final TicketKnowledgeReader knowledge;
     private final RelationLinkCandidateReader linkCandidates;
+    private final ImageObservationInputs imageObservations;
 
     /**
      * AI wire의 WorkRecordContext. 앞 12개는 원 처리 기록이고 뒤 4개는 가산 필드다. 앞의 3개는 문의 전체 과정의 맥락(오래된 순,
@@ -106,11 +109,11 @@ public class CurationInputFactory {
         var ticket = record.getTicket();
         var problem = ticket.getInquiryProblem();
         var system = ticket.getResponsibleSystem();
-        var standard = standardRequests.read(ticket.getStandardRequest(), actor);
+        var standard = standardRequests.readForPublication(ticket.getStandardRequest(), actor);
         var inRange = inRange(system.getId());
         var keptKnowledge = standard.knowledge().stream().filter(inRange).toList();
         var body = scoped(standard, keptKnowledge, system.getId());
-        var inputProblem = new InputProblem(problem.getId(), ticket.getTitle(), ticket.getStandardRequest().getIntent().name(),
+        var inputProblem = new InputProblem(problem.getId(), standard.summary(), ticket.getStandardRequest().getIntent().name(),
                 ticket.getWorkType().name(), ticket.getStandardRequest().getReportedSystem().getId(), null,
                 "WAITING_CONFIRMATION", problem.getClarifyCount(), List.of(), body, null);
         var inquiryMessages = messages.findAllCompletedInOrder(ticket.getInquiry().getId());
@@ -126,7 +129,9 @@ public class CurationInputFactory {
                 List.of(systems.responses(List.of(system)).get(system.getId())),
                 new AccessContext(actor.getId(), "CASE_DRAFT", List.of(system.getId()), ALLOWED_SCOPES, actor.getPolicyRevision()),
                 List.of(new ExistingWorkItem(problem.getId(), problem.getId(), run.getInputVersion(), "STORED", ticket.getId())),
-                work, AiRunRequest.time(now.plus(properties.deadline())), properties.limits());
+                work, AiRunRequest.time(now.plus(properties.deadline())), properties.limits(),
+                imageObservations.disclosed(ticket.getInquiry().getId(), ticket.getInquiry().getRequester().getId(), problem.getId()),
+                ticket.getStandardRequest().getPublicationSnapshot() == null ? null : "CONFIRMED_IMAGE_V1");
         return mapper.writeValueAsString(request);
     }
 
@@ -145,7 +150,7 @@ public class CurationInputFactory {
      * (일부 인용만 지우지 않는다. TicketStandardRequestReader가 보이지 않는 근거를 다루는 규칙과 같다), 책임 판단 근거에서도
      * 뺀다. 남겨 두면 AI가 입력에 없는 근거를 가리키는 참조로 보고 실행을 거부한다. 빠진 개수는 로그에 남기고 내용은 남기지 않는다.
      */
-    private StandardRequestBody scoped(com.hihops.hops.ticket.dto.StandardRequestResponse standard,
+    private StandardRequestBody scoped(StandardRequestResponse standard,
             List<KnowledgeEvidenceResponse> kept, UUID systemId) {
         Set<UUID> keptIds = new HashSet<>();
         kept.forEach(item -> keptIds.add(item.id()));
@@ -210,7 +215,7 @@ public class CurationInputFactory {
                 .toList();
     }
 
-    private void collect(Map<UUID, ResolutionRequestResponse> latest, tools.jackson.databind.JsonNode node, UUID problemId) {
+    private void collect(Map<UUID, ResolutionRequestResponse> latest, JsonNode node, UUID problemId) {
         if (!node.isObject()) return;
         try {
             var request = mapper.treeToValue(node, ResolutionRequestResponse.class);
@@ -254,9 +259,10 @@ public class CurationInputFactory {
      */
     private List<InputMessage> sourceMessages(Ticket ticket, List<Message> inquiryMessages) {
         UUID problemId = ticket.getInquiryProblem().getId();
+        var restricted = relatedMessages.restricted(inquiryMessages);
         var projected = inquiryMessages.stream()
                 .filter(message -> !mapper.readTree(message.getPayload()).path("pendingTarget").asBoolean(false))
-                .flatMap(message -> relatedMessages.project(message, problemId, List.of()).stream()
+                .flatMap(message -> relatedMessages.project(message, problemId, List.of(), restricted).stream()
                         .map(visible -> new InputMessage(message.getId(), message.getRevision(), message.getSequenceNo(),
                                 message.getSenderType(), visible.content(), List.of(problemId), AiRunRequest.time(message.getCreatedAt()))))
                 .toList();

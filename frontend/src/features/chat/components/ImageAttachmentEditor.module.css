@@ -1,0 +1,28 @@
+.editor {
+  display: grid;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+}
+.images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.item {
+  display: grid;
+  gap: var(--space-1);
+  width: 150px;
+  padding: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+.item img {
+  display: block;
+  width: 100%;
+  height: 96px;
+  object-fit: contain;
+}
+.item p {
+  margin: 0;
+}

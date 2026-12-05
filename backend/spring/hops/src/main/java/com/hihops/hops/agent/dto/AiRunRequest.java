@@ -30,11 +30,66 @@ import jakarta.validation.constraints.PositiveOrZero;
 public record AiRunRequest(String contractVersion, UUID runId, String kind, UUID inquiryId, int inquiryVersion,
         UUID answerMessageId, List<UUID> problemIds, List<InputMessage> messages, List<InputProblem> problems,
         List<SupportedSystemResponse> systems, AccessContext accessContext, List<ExistingWorkItem> existingWorkItems,
-        @Nullable Object workRecord, String expiresAt, ExecutionLimits limits) {
+        @Nullable Object workRecord, String expiresAt, ExecutionLimits limits,
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<InputImageObservation> imageObservationContext,
+        @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable String publicationPolicy) {
+
+    public AiRunRequest {
+        imageObservationContext = imageObservationContext == null ? List.of() : List.copyOf(imageObservationContext);
+    }
+
+    public AiRunRequest(String contractVersion, UUID runId, String kind, UUID inquiryId, int inquiryVersion,
+            UUID answerMessageId, List<UUID> problemIds, List<InputMessage> messages, List<InputProblem> problems,
+            List<SupportedSystemResponse> systems, AccessContext accessContext, List<ExistingWorkItem> existingWorkItems,
+            @Nullable Object workRecord, String expiresAt, ExecutionLimits limits, List<InputImageObservation> imageObservationContext) {
+        this(contractVersion, runId, kind, inquiryId, inquiryVersion, answerMessageId, problemIds, messages, problems,
+                systems, accessContext, existingWorkItems, workRecord, expiresAt, limits, imageObservationContext, null);
+    }
+
+    public AiRunRequest(String contractVersion, UUID runId, String kind, UUID inquiryId, int inquiryVersion,
+            UUID answerMessageId, List<UUID> problemIds, List<InputMessage> messages, List<InputProblem> problems,
+            List<SupportedSystemResponse> systems, AccessContext accessContext, List<ExistingWorkItem> existingWorkItems,
+            @Nullable Object workRecord, String expiresAt, ExecutionLimits limits) {
+        this(contractVersion, runId, kind, inquiryId, inquiryVersion, answerMessageId, problemIds, messages, problems,
+                systems, accessContext, existingWorkItems, workRecord, expiresAt, limits, List.of());
+    }
+
+    public record InputImageObservation(UUID observationId, int observationRevision, UUID attachmentId,
+            UUID messageId, int messageRevision, UUID problemId, String text, String state) { }
 
     /** AI에 보여 줄 저장된 메시지. revision·content는 현재 저장값이다. */
     public record InputMessage(UUID id, int revision, int sequenceNo, SenderType sender, String content,
-            List<UUID> problemIds, String createdAt) {
+            List<UUID> problemIds, String createdAt,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) @Nullable List<ImageRef> imageAttachments,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<ProblemSpans> problemSpans,
+            @JsonInclude(JsonInclude.Include.NON_NULL) @Nullable UUID reportedSystemId) {
+        public InputMessage {
+            problemSpans = problemSpans == null ? List.of() : List.copyOf(problemSpans);
+        }
+        public InputMessage(UUID id, int revision, int sequenceNo, SenderType sender, String content,
+                List<UUID> problemIds, String createdAt, @Nullable List<ImageRef> imageAttachments,
+                List<ProblemSpans> problemSpans) {
+            this(id, revision, sequenceNo, sender, content, problemIds, createdAt, imageAttachments, problemSpans, null);
+        }
+        public InputMessage(UUID id, int revision, int sequenceNo, SenderType sender, String content,
+                List<UUID> problemIds, String createdAt, @Nullable List<ImageRef> imageAttachments) {
+            this(id, revision, sequenceNo, sender, content, problemIds, createdAt, imageAttachments, List.of());
+        }
+        public InputMessage(UUID id, int revision, int sequenceNo, SenderType sender, String content,
+                List<UUID> problemIds, String createdAt) {
+            this(id, revision, sequenceNo, sender, content, problemIds, createdAt, null);
+        }
+    }
+
+    public record SourceSpan(int start, int end) { }
+    public record ProblemSpans(UUID problemId, List<SourceSpan> spans) { }
+
+    /** 이미지 바이트나 저장소 위치가 없는 실행 입력 참조. */
+    public record ImageRef(UUID attachmentId, String digest,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) @Nullable List<UUID> analysisProblemIds) {
+        public ImageRef(UUID attachmentId, String digest) {
+            this(attachmentId, digest, null);
+        }
     }
 
     /**

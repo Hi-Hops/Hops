@@ -96,6 +96,10 @@ public class StandardRequest extends CreatedOnlyEntity {
     @Column(name = "related_knowledge", nullable = false, columnDefinition = "jsonb")
     private String relatedKnowledge = "[]";
 
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "publication_snapshot", columnDefinition = "jsonb")
+    private String publicationSnapshot;
+
     protected StandardRequest() {
     }
 
@@ -171,6 +175,10 @@ public class StandardRequest extends CreatedOnlyEntity {
 
     public String getRelatedKnowledge() {
         return relatedKnowledge;
+    }
+
+    public String getPublicationSnapshot() {
+        return publicationSnapshot;
     }
 
     public void recordAnalysis(String facts, String assumptions, String unknowns, String details, String knowledge) {

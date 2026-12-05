@@ -169,10 +169,17 @@ class ModelCuratorAgent:
                     LLMMessage("system", drafting.SYSTEM_PROMPT),
                     LLMMessage(
                         "user",
-                        drafting.build_user_payload(record, system_name, problem, request.messages),
+                        drafting.build_user_payload(
+                            record,
+                            system_name,
+                            problem,
+                            request.messages,
+                            request.imageObservationContext,
+                        ),
                     ),
                 ],
                 response_model=CaseDraft,
+                response_schema=drafting.draft_schema(),
                 max_output_tokens=drafting.MAX_OUTPUT_TOKENS,
                 prompt_version=drafting.PROMPT_VERSION,
             )
@@ -184,9 +191,16 @@ class ModelCuratorAgent:
         """재사용 가능한 초안의 증상·확인 항목 연결을 고른다. 후보가 없으면 모델을 부르지 않는다."""
         request, record, draft = flow["request"], flow["record"], flow["draft"]
         source_ids = ground_sources(draft.sources, request.messages)
+        image_ids = drafting.ground_image_sources(
+            draft.imageSources, request.imageObservationContext, record.problemId
+        )
         # APPLIES_TO는 대상이 원 기록의 시스템 하나로 정해져 있어 모델에 맡기지 않는다.
         links = [
-            EntityLink(relation="APPLIES_TO", targetId=record.systemId, evidenceIds=source_ids)
+            EntityLink(
+                relation="APPLIES_TO",
+                targetId=record.systemId,
+                evidenceIds=[*source_ids, *image_ids],
+            )
         ]
         candidates: list[LinkCandidate] = list(record.linkCandidates)
         if not candidates or not source_ids:
@@ -268,7 +282,19 @@ def _assemble(
     # 모델이 쓴 한계는 남은 자리만큼만 담는다.
     limitations = merge_limitations(record, model_limitations)
     source_ids = ground_sources(draft.sources, request.messages)
-    if not source_ids:
+    image_ids = drafting.ground_image_sources(
+        draft.imageSources, request.imageObservationContext, record.problemId
+    )
+    if (
+        image_ids
+        and not source_ids
+        and problem_statement
+        not in {
+            item.text for item in request.imageObservationContext if item.observationId in image_ids
+        }
+    ):
+        raise OutputRejected("이미지 단독 사례의 설명은 확인된 관찰 문구여야 합니다")
+    if not source_ids and not image_ids:
         # 재사용 사례는 원문 출처를 담아야 한다. 확인되는 인용이 없으면 출력 오류다.
         raise OutputRejected("재사용 사례의 출처가 원문에서 확인되지 않는다")
     try:
@@ -283,6 +309,7 @@ def _assemble(
             appliesToSystemVersion=record.appliesToSystemVersion,
             accessScope=CASE_ACCESS_SCOPE,
             sourceMessageIds=source_ids,
+            sourceImageObservationIds=image_ids,
             entityLinks=links,
         )
     except ValidationError:

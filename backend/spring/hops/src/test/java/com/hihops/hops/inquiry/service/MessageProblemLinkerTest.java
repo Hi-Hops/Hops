@@ -8,6 +8,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -15,6 +16,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import com.hihops.hops.agent.dto.AiRunRequest.InputMessage;
+import com.hihops.hops.agent.dto.AiRunRequest;
 import com.hihops.hops.agent.service.AgentResultRejectedException;
 import com.hihops.hops.inquiry.domain.Inquiry;
 import com.hihops.hops.inquiry.domain.Message;
@@ -107,5 +110,25 @@ class MessageProblemLinkerTest {
         assertThatThrownBy(() -> linker.link(inquiry, messageId, problemId)).isInstanceOfSatisfying(
                 AgentResultRejectedException.class, e -> assertThat(e.code()).isEqualTo("INVALID_OUTPUT"));
         verify(message, never()).updatePayload(anyString());
+    }
+
+    @Test
+    void 이미지_영향_문의의_새_문제_연결은_인용한_구간만_공개한다() {
+        String text = "🔒 다른 문제 비공개 / 결재 오류", quote = "결재 오류";
+        when(message.getContent()).thenReturn(text);
+        when(message.getPayload()).thenReturn("{\"problemLinks\":[]}");
+        var source = new InputMessage(messageId, 2, 1, SenderType.USER,
+                text, List.of(), "2026-11-18T00:00:00Z");
+        var input = mapper.valueToTree(new AiRunRequest("hops-system-1", UUID.randomUUID(),
+                "INQUIRY_ANALYSIS", inquiryId, 1, UUID.randomUUID(), List.of(), List.of(source),
+                List.of(), List.of(), null, List.of(), null, null, null, List.of(), "CONFIRMED_IMAGE_V1"));
+        var proposal = mapper.createObjectNode().put("problemRef", "new:1");
+        proposal.putArray("facts").addObject().put("text", "실제 동작: " + quote).putArray("sourceMessageIds").add(messageId.toString());
+        proposal.putArray("assumptions");
+        linker.linkStatements(inquiry, problemId, input, proposal);
+        var span = linked().get(0).path("spans").get(0);
+        int offset = text.codePointCount(0, text.indexOf(quote));
+        assertThat(span.path("start").asInt()).isEqualTo(offset);
+        assertThat(span.path("end").asInt()).isEqualTo(offset + quote.length());
     }
 }

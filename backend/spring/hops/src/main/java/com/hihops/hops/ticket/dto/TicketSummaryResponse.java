@@ -13,9 +13,14 @@ public record TicketSummaryResponse(UUID id, UUID inquiryId, UUID problemId, UUI
         int ticketRevision, Instant createdAt, Instant updatedAt) {
     public static TicketSummaryResponse of(Ticket ticket, SupportedSystemResponse reported,
             SupportedSystemResponse responsible) {
+        return of(ticket, reported, responsible, ticket.getTitle());
+    }
+
+    public static TicketSummaryResponse of(Ticket ticket, SupportedSystemResponse reported,
+            SupportedSystemResponse responsible, String title) {
         UUID problemId = ticket.getInquiryProblem().getId();
         return new TicketSummaryResponse(ticket.getId(), ticket.getInquiry().getId(), problemId, problemId,
-                ticket.getTicketNumber(), ticket.getTitle(), ticket.getWorkType().name(), reported, responsible,
+                ticket.getTicketNumber(), title, ticket.getWorkType().name(), reported, responsible,
                 UserSummaryResponse.from(ticket.getAssignee()), TicketState.from(ticket.getTicketStatus()),
                 Math.addExact(ticket.getVersion(), 1), ticket.getCreatedAt(), ticket.getUpdatedAt());
     }

@@ -58,10 +58,16 @@ public class InternalServiceSecurityConfig {
     static final class ServiceBearerFilter extends OncePerRequestFilter {
         private final byte[] expected;
         private final SecurityErrorResponder errors;
+        private final String principal;
 
         ServiceBearerFilter(String token, SecurityErrorResponder errors) {
+            this(token, errors, "hops-ai");
+        }
+
+        ServiceBearerFilter(String token, SecurityErrorResponder errors, String principal) {
             this.expected = token.isEmpty() ? new byte[0] : ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
             this.errors = errors;
+            this.principal = principal;
         }
 
         @Override
@@ -74,7 +80,7 @@ public class InternalServiceSecurityConfig {
                 return;
             }
             var context = SecurityContextHolder.createEmptyContext();
-            context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated("hops-ai", null, List.of()));
+            context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(principal, null, List.of()));
             SecurityContextHolder.setContext(context);
             chain.doFilter(request, response);
         }

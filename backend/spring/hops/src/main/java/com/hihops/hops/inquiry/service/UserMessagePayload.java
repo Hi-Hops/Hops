@@ -43,7 +43,8 @@ final class UserMessagePayload {
 
     static String json(JsonMapper jsonMapper, UUID requestId, @Nullable UUID reportedSystemId, List<UUID> problemIds,
             String content, boolean pendingTarget) {
-        List<Map<String, Integer>> wholeMessage = List.of(Map.of("start", 0, "end", content.codePointCount(0, content.length())));
+        List<Map<String, Integer>> wholeMessage = content.isEmpty() ? List.of()
+                : List.of(Map.of("start", 0, "end", content.codePointCount(0, content.length())));
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("contractVersion", IdempotencyService.CONTRACT_VERSION);
         payload.put("requestId", requestId);
@@ -86,7 +87,8 @@ final class UserMessagePayload {
         int length = content.codePointCount(0, content.length());
         for (String problemId : carried) {
             ObjectNode link = links.addObject().put("problemId", problemId).put("revision", revision);
-            link.putArray("spans").addObject().put("start", 0).put("end", length);
+            var spans = link.putArray("spans");
+            if (length > 0) spans.addObject().put("start", 0).put("end", length);
         }
         ObjectNode requestIds = node.path("revisionRequestIds").isObject() ? (ObjectNode) node.get("revisionRequestIds")
                 : node.putObject("revisionRequestIds");
@@ -104,7 +106,8 @@ final class UserMessagePayload {
         int length = content.codePointCount(0, content.length());
         for (UUID problemId : problemIds) {
             ObjectNode link = links.addObject().put("problemId", problemId.toString()).put("revision", revision);
-            link.putArray("spans").addObject().put("start", 0).put("end", length);
+            var spans = link.putArray("spans");
+            if (length > 0) spans.addObject().put("start", 0).put("end", length);
         }
         node.put("pendingTarget", false);
         return jsonMapper.writeValueAsString(node);
@@ -119,7 +122,16 @@ final class UserMessagePayload {
         return jsonMapper.writeValueAsString(node);
     }
 
+    /** 화면에서 답한 AI 메시지 식별자. 이 값만으로 관찰 확인이나 공개 권한을 부여하지 않는다. */
+    static String withReplyTo(JsonMapper mapper, String payload, @Nullable UUID answerId) {
+        if (answerId == null) return payload;
+        ObjectNode node = (ObjectNode) mapper.readTree(payload);
+        node.put("replyToMessageId", answerId.toString());
+        return mapper.writeValueAsString(node);
+    }
+
     private static boolean coversWhole(JsonNode spans, int length) {
+        if (length == 0) return spans.isArray() && spans.isEmpty();
         return spans.isArray() && spans.size() == 1 && spans.get(0).path("start").asInt(-1) == 0
                 && spans.get(0).path("end").asInt(-1) == length;
     }

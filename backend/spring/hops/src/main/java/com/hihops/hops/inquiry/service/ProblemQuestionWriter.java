@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
 import org.jspecify.annotations.Nullable;
@@ -18,9 +19,9 @@ import org.springframework.stereotype.Component;
 
 import com.hihops.hops.agent.domain.AgentRun;
 import com.hihops.hops.agent.service.AgentResultRejectedException;
+import com.hihops.hops.agent.service.ImageEvidenceValidator;
 import com.hihops.hops.inquiry.domain.Inquiry;
 import com.hihops.hops.inquiry.domain.InquiryProblem;
-import com.hihops.hops.inquiry.domain.Message;
 import com.hihops.hops.inquiry.domain.ProblemStatus;
 import com.hihops.hops.inquiry.domain.RequestIntent;
 import com.hihops.hops.inquiry.domain.StandardRequest;
@@ -80,14 +81,23 @@ public class ProblemQuestionWriter {
     private final JdbcTemplate jdbc;
     private final MessageProblemLinker linker;
     private final JsonMapper mapper;
+    private final ImageEvidenceValidator imageEvidence;
 
     /**
      * @param handledRefs 이번 결과에서 이미 저장됐거나 다른 저장 경로(안내·티켓)가 맡아 더 저장할 것이 없는 문제 참조
      * @param questions   이번에 새로 저장한 질문 묶음 수
      * @param repeated    같은 (문제, bundleRef)가 이미 저장돼 있어 세지 않고 건너뛴 질문 수
+     * @param problemIds  이 경로에서 확인하거나 저장한 문제 참조와 실제 문제 ID
      */
-    public record Applied(Set<String> handledRefs, int questions, int repeated) {
-        public static final Applied NONE = new Applied(Set.of(), 0, 0);
+    public record Applied(Set<String> handledRefs, int questions, int repeated, Map<String, UUID> problemIds) {
+        public Applied {
+            handledRefs = Set.copyOf(handledRefs);
+            problemIds = Map.copyOf(problemIds);
+        }
+        public Applied(Set<String> handledRefs, int questions, int repeated) {
+            this(handledRefs, questions, repeated, Map.of());
+        }
+        public static final Applied NONE = new Applied(Set.of(), 0, 0, Map.of());
     }
 
     /**
@@ -168,6 +178,7 @@ public class ProblemQuestionWriter {
                 itemIds(input.path("systems")), itemIds(input.path("problems")), itemIds(result.path("evidence")));
         ObjectNode answerPayload = (ObjectNode) mapper.readTree(messages.findById(answerId).orElseThrow().getPayload());
         Set<String> handled = new LinkedHashSet<>();
+        Map<String, UUID> resolved = new LinkedHashMap<>();
         int storedQuestions = 0;
         int repeatedQuestions = 0;
         for (var proposal : proposals) {
@@ -184,6 +195,7 @@ public class ProblemQuestionWriter {
                     handled.add(ref); // 이전 AI 버전이 함께 반환한 비대상 문제 스냅샷은 저장하지 않는다.
                     continue;
                 }
+                resolved.put(ref, existing.getId());
                 if (!reopenable(existing)) {
                     // 티켓·확인 대기 중인 문제에는 질문할 수 없다
                     require(!questionByRef.containsKey(ref), "QUESTION_FOR_CLOSED_PROBLEM");
@@ -197,6 +209,7 @@ public class ProblemQuestionWriter {
                 continue; // 저장할 상태를 정할 수 없다. 미적용으로 남긴다
             }
             InquiryProblem problem = store(context, proposal, existing, outcome);
+            resolved.put(ref, problem.getId());
             if (question != null) {
                 if (recordQuestion(context, answerPayload, problem, question)) storedQuestions++;
                 else repeatedQuestions++;
@@ -208,7 +221,7 @@ public class ProblemQuestionWriter {
         }
         // 질문은 모두 대응하는 문제 제안이 저장돼야 한다. 대응하지 못한 질문이 남으면 거부한다.
         require(handled.containsAll(questionByRef.keySet()));
-        return new Applied(Set.copyOf(handled), storedQuestions, repeatedQuestions);
+        return new Applied(handled, storedQuestions, repeatedQuestions, resolved);
     }
 
     private record Context(AgentRun run, Inquiry inquiry, JsonNode input, JsonNode result, String answer,
@@ -252,8 +265,9 @@ public class ProblemQuestionWriter {
         UUID systemId = system == null ? null : system.getId();
         require(GuideResultWriter.matchesReportedSystem(context.input(), ref, systemId), "REPORTED_SYSTEM_MISMATCH");
         Set<UUID> sourceIds = GuideResultWriter.sourceMessages(context.input(), ref);
-        statements(proposal.path("facts"), sourceIds, context.evidenceIds(), true);
-        statements(proposal.path("assumptions"), sourceIds, context.evidenceIds(), false);
+        var imageSources = imageEvidence.confirmedSources(context.input(), ref);
+        statements(proposal.path("facts"), sourceIds, context.evidenceIds(), true, imageSources);
+        statements(proposal.path("assumptions"), sourceIds, context.evidenceIds(), false, imageSources);
         require(proposal.path("unknowns").isArray());
         proposal.path("unknowns").forEach(GuideResultWriter::text);
         require(proposal.path("details").isObject());
@@ -287,7 +301,7 @@ public class ProblemQuestionWriter {
                 proposal.path("unknowns").toString(), proposal.path("details").toString(),
                 mapper.writeValueAsString(citedKnowledge(context, cited, inquiry, systemId)));
         requests.saveAndFlush(standard);
-        for (UUID source : sources) linker.link(inquiry, source, problem.getId());
+        linker.linkStatements(inquiry, problem.getId(), context.input(), proposal);
         return problem;
     }
 
@@ -326,6 +340,7 @@ public class ProblemQuestionWriter {
 
         ObjectNode bundle = array(answerPayload, "questionBundles").addObject();
         bundle.put("problemId", problem.getId().toString()).put("bundleRef", bundleRef);
+        bundle.put("text", text);
         ArrayNode requestedFields = bundle.putArray("requestedFields");
         requested.forEach(requestedFields::add);
         int start = context.answer().codePointCount(0, offset);
@@ -349,7 +364,7 @@ public class ProblemQuestionWriter {
 
     private static Set<UUID> itemIds(JsonNode values) {
         return StreamSupport.stream(values.spliterator(), false).map(item -> uuid(item.path("id")))
-                .collect(java.util.stream.Collectors.toSet());
+                .collect(Collectors.toSet());
     }
 
     private static void require(boolean valid) {

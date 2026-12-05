@@ -194,6 +194,50 @@ def inquiry_request() -> dict:
     }
 
 
+def image_message() -> dict:
+    return {
+        "id": RUN_ID,
+        "revision": 1,
+        "sequenceNo": 1,
+        "sender": "USER",
+        "content": "화면 오류",
+        "problemIds": [],
+        "createdAt": "2026-11-02T00:00:00Z",
+    }
+
+
+def test_optional_image_refs_preserve_old_request_serialization() -> None:
+    payload = inquiry_request()
+    payload["messages"] = [image_message()]
+    parsed = AiRunRequest.model_validate(payload)
+    assert parsed.model_dump(mode="json")["messages"] == payload["messages"]
+    image = {"attachmentId": OTHER_ID, "digest": "a" * 64}
+    payload["messages"][0]["imageAttachments"] = [image]
+    assert (
+        AiRunRequest.model_validate(payload).model_dump(mode="json")["messages"]
+        == payload["messages"]
+    )
+
+
+@pytest.mark.parametrize("change", ["duplicate", "digest", "sender", "too_many"])
+def test_image_refs_reject_invalid_input(change: str) -> None:
+    message = image_message()
+    image = {"attachmentId": OTHER_ID, "digest": "a" * 64}
+    message["imageAttachments"] = [image]
+    if change == "duplicate":
+        message["imageAttachments"] = [image, image]
+    elif change == "digest":
+        image["digest"] = "broken"
+    elif change == "sender":
+        message["sender"] = "AI"
+    else:
+        message["imageAttachments"] = [image] * 6
+    payload = inquiry_request()
+    payload["messages"] = [message]
+    with pytest.raises(ValidationError):
+        AiRunRequest.model_validate(payload)
+
+
 def inquiry_result() -> dict:
     return {
         "contractVersion": "hops-system-1",
@@ -218,6 +262,120 @@ def inquiry_result() -> dict:
         "evidence": [],
         "error": None,
     }
+
+
+def image_observation() -> dict:
+    return {
+        "observationRef": "observation-1",
+        "attachmentId": OTHER_ID,
+        "messageId": RUN_ID,
+        "messageRevision": 1,
+        "problemRef": "new:one",
+        "text": "오류 화면이 보입니다",
+        "questionRef": "bundle-1",
+    }
+
+
+def observation_result() -> dict:
+    payload = inquiry_result()
+    payload["problemProposals"] = [
+        {
+            "problemRef": "new:one",
+            "summary": "화면 오류",
+            "intent": "OBSERVED_SYMPTOM",
+            "processingType": "INVESTIGATION",
+            "reportedSystemCandidateId": None,
+            "facts": [],
+            "assumptions": [],
+            "unknowns": [],
+            "details": request_details(),
+        }
+    ]
+    payload["imageObservations"] = [image_observation()]
+    return payload
+
+
+def test_image_observation_matches_run_input() -> None:
+    payload = inquiry_request()
+    payload["messages"] = [
+        image_message() | {"imageAttachments": [{"attachmentId": OTHER_ID, "digest": "a" * 64}]}
+    ]
+    request = AiRunRequest.model_validate(payload)
+    result = AiResult.model_validate(observation_result())
+    result.validate_image_observations_for(request)
+    assert result.model_dump(mode="json")["imageObservations"][0]["messageId"] == RUN_ID
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("attachmentId", RUN_ID),
+        ("messageId", OTHER_ID),
+        ("messageRevision", 2),
+        ("problemRef", "new:missing"),
+    ],
+)
+def test_image_observation_rejects_mismatched_input(field: str, value: object) -> None:
+    payload = inquiry_request()
+    payload["messages"] = [
+        image_message() | {"imageAttachments": [{"attachmentId": OTHER_ID, "digest": "a" * 64}]}
+    ]
+    result_payload = observation_result()
+    result_payload["imageObservations"][0][field] = value
+    if field == "problemRef":
+        result_payload["imageObservations"][0]["questionRef"] = None
+    with pytest.raises(ValueError):
+        AiResult.model_validate(result_payload).validate_image_observations_for(
+            AiRunRequest.model_validate(payload)
+        )
+
+
+@pytest.mark.parametrize("change", ["duplicate", "too_many_per_image", "question", "blank", "ref"])
+def test_image_observation_rejects_invalid_results(change: str) -> None:
+    payload = observation_result()
+    observation = payload["imageObservations"][0]
+    if change == "duplicate":
+        payload["imageObservations"].append(observation.copy())
+    elif change == "too_many_per_image":
+        payload["imageObservations"] = [
+            observation | {"observationRef": f"obs-{n}"} for n in range(4)
+        ]
+    elif change == "question":
+        observation["questionRef"] = "other"
+    elif change == "blank":
+        observation["text"] = "  "
+    else:
+        observation["observationRef"] = "invalid ref"
+    with pytest.raises(ValidationError):
+        AiResult.model_validate(payload)
+
+
+def test_image_observation_rejects_failed_run_and_run_mismatch() -> None:
+    payload = observation_result()
+    payload.update(
+        {
+            "status": "FAILED",
+            "answer": None,
+            "questions": [],
+            "problemProposals": [],
+            "error": {"code": "INVALID_OUTPUT", "message": "실패", "retryable": False},
+        }
+    )
+    payload["imageObservations"][0]["questionRef"] = None
+    with pytest.raises(ValidationError):
+        AiResult.model_validate(payload)
+
+    result = AiResult.model_validate(observation_result())
+    request_payload = inquiry_request()
+    request_payload["inquiryVersion"] = 2
+    with pytest.raises(ValueError, match="실행 문맥"):
+        result.validate_image_observations_for(AiRunRequest.model_validate(request_payload))
+
+
+def test_image_observations_absent_from_legacy_result_serialization() -> None:
+    assert "imageObservations" not in AiResult.model_validate(inquiry_result()).model_dump(
+        mode="json"
+    )
 
 
 @pytest.mark.parametrize(
@@ -378,6 +536,36 @@ def test_snapshot_and_event_consistency() -> None:
     assert AiEvent.model_validate(event).eventType == "result"
     with pytest.raises(ValidationError):
         AiEvent.model_validate(event | {"eventType": "progress"})
+
+
+def test_image_only_message_preserves_empty_text_in_a_run() -> None:
+    payload = inquiry_request()
+    payload["messages"] = [
+        image_message()
+        | {"content": "", "imageAttachments": [{"attachmentId": OTHER_ID, "digest": "a" * 64}]}
+    ]
+    parsed = AiRunRequest.model_validate(payload)
+
+    assert parsed.messages[0].content == ""
+    assert parsed.model_dump(mode="json")["messages"] == payload["messages"]
+
+
+@pytest.mark.parametrize("sender", ["USER", "AI"])
+def test_empty_message_requires_user_image(sender: str) -> None:
+    with pytest.raises(ValidationError):
+        InputMessage.model_validate(image_message() | {"sender": sender, "content": ""})
+
+
+@pytest.mark.parametrize("content", [" \ufeff\n", "\ud800", "가" * 4001, "a\x00b", None])
+def test_image_does_not_bypass_text_validation(content: object) -> None:
+    with pytest.raises(ValidationError):
+        InputMessage.model_validate(
+            image_message()
+            | {
+                "content": content,
+                "imageAttachments": [{"attachmentId": OTHER_ID, "digest": "a" * 64}],
+            }
+        )
 
 
 def test_message_content_and_time_validation() -> None:

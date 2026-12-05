@@ -14,7 +14,10 @@ from hops_ai.agents.registry import build_registry
 from hops_ai.contracts.domain import AgentRole
 from hops_ai.contracts.wire import AiResult, AiRunRequest
 from hops_ai.harness.context import RunContext
+from hops_ai.harness.errors import OutputRejected, UnsupportedRoute
 from hops_ai.harness.policy import ToolPolicy
+from hops_ai.services.attachments import SpringImageReader
+from hops_ai.services.image_guard import LocalImageGuard
 from hops_ai.services.llm.client import LLMClient
 from hops_ai.services.retrieval.knowledge_source import KNOWLEDGE_TOOLS, KnowledgeSource
 from hops_ai.services.retrieval.relation_source import RelationSource
@@ -42,6 +45,8 @@ class SupervisorPipeline:
         guide_excerpt: bool = False,
         generate_questions: bool = True,
         fast_intake_questions: bool = False,
+        image_reader: SpringImageReader | None = None,
+        image_guard: LocalImageGuard | None = None,
     ) -> None:
         """llm은 원시 클라이언트다. 실행별 누적 예산 wrapper는 Supervisor가 적용한다.
 
@@ -71,6 +76,8 @@ class SupervisorPipeline:
             else agents
         )
         self._ticket_client = ticket_client
+        self._image_reader = image_reader
+        self._image_guard = image_guard
         self._knowledge_connected = agents is None and knowledge_source is not None
         self._tracing = tracing or RunTracing()
         self._raw_llm = llm
@@ -85,19 +92,31 @@ class SupervisorPipeline:
             restrict_roles=True,
             problem_actions=problem_actions,
             fast_intake_questions=fast_intake_questions,
+            image_reader=image_reader,
+            image_guard=image_guard,
         )
 
     def _tracing_for(self, request: AiRunRequest) -> RunTracing:
         """이 실행에 쓸 추적 설정. 내부 판단 경계(옵션) 실행은 내용을 외부 추적에 남기지 않는다.
 
-        담당자 전용 자료가 모델 입력에 들어갈 수 있으므로 추적 서비스(Langfuse)에 메시지·출력 본문을
-        기록하는 설정(langfuse_capture_content)이 켜져 있어도 이 실행에서는 끈다(SEC-02, LLM02).
+        담당자 전용 자료나 이미지가 모델 입력에 들어갈 수 있다.
+        본문 추적 설정이 켜져 있어도 이 실행에서는 끈다(SEC-02, LLM02).
         """
-        if request.accessContext.retrievalScopes is not None and self._tracing.capture_content:
+        sensitive_input = (
+            request.publicationPolicy is not None
+            or bool(request.imageObservationContext)
+            or request.accessContext.retrievalScopes is not None
+            or any(message.imageAttachments for message in request.messages)
+        )
+        if sensitive_input and self._tracing.capture_content:
             return RunTracing(self._tracing.client, capture_content=False)
         return self._tracing
 
     async def run(self, request: AiRunRequest, context: RunContext) -> AiResult:
+        if any(message.imageAttachments for message in request.messages) and (
+            self._image_reader is None or self._image_guard is None
+        ):
+            raise UnsupportedRoute("이미지 조회와 분석 경로가 아직 연결되지 않았습니다")
         tracing = self._tracing_for(request)
         llm = TracedLLMClient(self._raw_llm, tracing) if tracing.client else self._raw_llm
         allowed = dict(context.tool_policy.allowed_by_role)
@@ -123,6 +142,11 @@ class SupervisorPipeline:
                     ticket_tools=ticket_tools,
                 ),
             )
+            if result.imageObservations:
+                try:
+                    result.validate_image_observations_for(request)
+                except ValueError as exc:
+                    raise OutputRejected("이미지 관찰의 출처를 확인할 수 없습니다") from exc
             if span is not None:
                 output = {
                     "status": result.status,

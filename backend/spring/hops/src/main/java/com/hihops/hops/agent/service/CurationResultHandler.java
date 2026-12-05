@@ -1,15 +1,17 @@
 package com.hihops.hops.agent.service;
 
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
-import java.util.LinkedHashSet;
 import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
 
 import org.jspecify.annotations.Nullable;
-import org.springframework.stereotype.Service;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.stereotype.Service;
 
 import com.hihops.hops.agent.domain.AgentRun;
 import com.hihops.hops.agent.domain.AgentTask;
@@ -21,14 +23,15 @@ import com.hihops.hops.knowledge.domain.CaseOrigin;
 import com.hihops.hops.knowledge.domain.CaseType;
 import com.hihops.hops.knowledge.domain.ResolvedCase;
 import com.hihops.hops.knowledge.repository.ResolvedCaseRepository;
+import com.hihops.hops.realtime.dto.TicketChangedEvent;
 import com.hihops.hops.relation.service.RelationLinkCandidateReader;
+import com.hihops.hops.ticket.domain.Ticket;
 import com.hihops.hops.ticket.domain.WorkLogType;
+import com.hihops.hops.ticket.dto.StandardRequestResponse.KnowledgeEvidenceResponse;
 import com.hihops.hops.ticket.repository.TicketRepository;
 import com.hihops.hops.ticket.service.ResolutionRequestReader;
 import com.hihops.hops.ticket.service.TicketKnowledgeReader;
-import com.hihops.hops.ticket.dto.StandardRequestResponse.KnowledgeEvidenceResponse;
 import com.hihops.hops.user.repository.MemberRepository;
-import com.hihops.hops.realtime.dto.TicketChangedEvent;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
@@ -51,6 +54,7 @@ public class CurationResultHandler implements AgentRunResultHandler {
     private final ResolutionRequestReader confirmations;
     private final TicketKnowledgeReader knowledge;
     private final RelationLinkCandidateReader relationLinks;
+    private final ImageEvidenceValidator imageObservations;
 
     /** 관계별 최대 연결 수. AI(curator-link)의 상한과 같고 APPLIES_TO는 시스템 하나다. */
     static final Map<String, Integer> MAX_LINKS = Map.of("APPLIES_TO", 1, "ADDRESSES", 3, "USES_CHECK", 5);
@@ -112,13 +116,25 @@ public class CurationResultHandler implements AgentRunResultHandler {
             }
             requireEmpty(proposal.path("limitations")); requireEmpty(proposal.path("entityLinks"));
             requireEmpty(proposal.path("sourceMessageIds"));
+            if (!proposal.path("sourceImageObservationIds").isMissingNode()) requireEmpty(proposal.path("sourceImageObservationIds"));
             publisher.publishEvent(new TicketChangedEvent(ticket.getId(), List.of(ticket.getResponsibleSystem().getId())));
             return mapper.writeValueAsString(Map.of("applied", true, "resources", List.of(), "caseGenerationState", "NO_REUSABLE_CASE"));
         }
         var sources = sourceIds(proposal.path("sourceMessageIds"));
-        require(!sources.isEmpty() && allowedSourceIds(input, ticket.getInquiryProblem().getId()).containsAll(sources));
+        var imageSources = proposal.path("sourceImageObservationIds").isMissingNode() ? Set.<String>of()
+                : sourceIds(proposal.path("sourceImageObservationIds"));
+        Set<UUID> influenceIds = input.path("imageObservationContext").valueStream()
+                .map(item -> UUID.fromString(item.path("observationId").asString())).collect(Collectors.toSet());
+        var currentImages = imageObservations.published(input, influenceIds);
+        UUID problemId = ticket.getInquiryProblem().getId();
+        require(currentImages.values().stream().allMatch(item -> item.problemId().equals(problemId))
+                && currentImages.keySet().containsAll(imageSources.stream().map(UUID::fromString).toList()));
+        require((!sources.isEmpty() || !imageSources.isEmpty()) && allowedSourceIds(input, problemId).containsAll(sources));
+        if (sources.isEmpty()) require(imageSources.stream().anyMatch(id ->
+                currentImages.get(UUID.fromString(id)).text().equals(proposal.path("problemStatement").asString())));
         relationEvidence.addAll(sources);
-        verifyLinks(input, ticket, proposal.path("entityLinks"), relationEvidence);
+        relationEvidence.addAll(imageSources);
+        verifyLinks(input, ticket, proposal.path("entityLinks"), relationEvidence, imageSources);
         for (var field : List.of("title", "action", "verification", "applicability", "problemStatement")) {
             require(proposal.path(field).isString() && !proposal.path(field).asString().isBlank());
         }
@@ -137,6 +153,8 @@ public class CurationResultHandler implements AgentRunResultHandler {
         var metadata = mapper.createObjectNode();
         metadata.putArray("facts"); metadata.set("limitations", proposal.path("limitations"));
         metadata.set("sourceMessageIds", proposal.path("sourceMessageIds"));
+        if (!imageSources.isEmpty()) metadata.set("sourceImageObservationIds", proposal.path("sourceImageObservationIds"));
+        if (!influenceIds.isEmpty()) metadata.set("imageObservationContext", input.path("imageObservationContext"));
         metadata.set("knowledge", mapper.valueToTree(verifiedKnowledge));
         draft.recordDraftMetadata(proposal.path("applicability").asString(), work.getConfirmedCause(), work.getAppliedVersion(),
                 metadata.toString(), proposal.path("entityLinks").toString());
@@ -151,7 +169,8 @@ public class CurationResultHandler implements AgentRunResultHandler {
      * AI가 본 후보(입력의 linkCandidates)에 있으면서 지금도 승인되어 실행 주체에게 보이는 노드만 허용한다(새 노드·다른 시스템 금지).
      * 근거는 이 사례의 USER 출처, 입력에 고정한 이 문제의 메시지(AI 질문·답변 포함), 이 티켓의 처리 기록, 검증된 지식 근거 중 하나여야 한다.
      */
-    private void verifyLinks(JsonNode input, com.hihops.hops.ticket.domain.Ticket ticket, JsonNode links, Set<String> relationEvidence) {
+    private void verifyLinks(JsonNode input, Ticket ticket, JsonNode links, Set<String> relationEvidence,
+            Set<String> imageEvidence) {
         UUID systemId = ticket.getResponsibleSystem().getId();
         Set<String> evidenceSpace = new LinkedHashSet<>(relationEvidence);
         UUID problemId = ticket.getInquiryProblem().getId();
@@ -162,7 +181,7 @@ public class CurationResultHandler implements AgentRunResultHandler {
         for (var related : record.path("relatedRecords")) {
             if (related.path("id").isString()) evidenceSpace.add(related.path("id").asString());
         }
-        Map<String, String> offered = new java.util.HashMap<>();
+        Map<String, String> offered = new HashMap<>();
         for (var candidate : record.path("linkCandidates")) {
             offered.put(candidate.path("id").asString(), candidate.path("kind").asString());
         }
@@ -179,7 +198,7 @@ public class CurationResultHandler implements AgentRunResultHandler {
             }
         }
         Set<String> seen = new LinkedHashSet<>();
-        Map<String, Integer> counts = new java.util.HashMap<>();
+        Map<String, Integer> counts = new HashMap<>();
         for (var link : links) {
             require(link.isObject());
             String relation = link.path("relation").asString();
@@ -196,6 +215,7 @@ public class CurationResultHandler implements AgentRunResultHandler {
             require(!evidence.isEmpty() && evidenceSpace.containsAll(evidence));
             // 확인했다는 연결(USES_CHECK)은 AI가 물은 메시지로 인정하지 않는다. 처리 기록·사용자 메시지만 근거다.
             if ("USES_CHECK".equals(relation)) require(Collections.disjoint(evidence, aiMessageIds));
+            if (!Collections.disjoint(evidence, imageEvidence)) require("APPLIES_TO".equals(relation));
         }
     }
 

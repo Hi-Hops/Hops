@@ -31,6 +31,26 @@ export type CommandReceipt = {
 };
 export type Page<T> = { items: T[]; page: number; size: number; totalElements: number };
 export type MessageRevision = { revisionNo: number; content: string; createdAt: string };
+export type ImageAttachment = { id: Uuid; mediaType: 'image/png'; byteSize: number };
+export type ImageAttachmentMetadata = ImageAttachment & {
+  state: 'PENDING' | 'READY' | 'BOUND' | 'EXPIRED';
+  createdAt: string;
+  expiresAt: string | null;
+  messageId: Uuid | null;
+  linkRevision: number;
+  problemIds: Uuid[];
+  analysisRevision?: number;
+  analysisProblemIds?: Uuid[];
+};
+export type ImageObservationDecision = 'CONFIRMED' | 'INCORRECT' | 'UNKNOWN';
+export type ImageObservationQuestion = {
+  observationId: Uuid;
+  observationRevision: number;
+  attachmentId: Uuid;
+  problemId: Uuid;
+  text: string;
+  state: 'UNCONFIRMED' | ImageObservationDecision;
+};
 export type ChatMessage = {
   id: Uuid;
   inquiryId: Uuid;
@@ -42,6 +62,8 @@ export type ChatMessage = {
   problemIds: Uuid[];
   revisions: MessageRevision[];
   createdAt: string;
+  attachments?: ImageAttachment[];
+  imageObservationQuestions?: ImageObservationQuestion[];
 };
 export type MessagePage = { items: ChatMessage[]; nextBeforeSequenceNo: number | null };
 export type RunSummary = {
@@ -224,6 +246,7 @@ export type EvidenceStatement = {
   text: string;
   sourceMessageIds: Uuid[];
   knowledgeEvidenceIds: Uuid[];
+  sourceImageObservationIds?: Uuid[];
 };
 export type StandardRequest = {
   id: Uuid;
@@ -268,12 +291,17 @@ export type InquiryCreateCommand = {
   requestId: Uuid;
   content: string;
   reportedSystemId: Uuid | null;
+  attachmentIds?: Uuid[];
+  discloseAttachmentIds?: Uuid[];
 };
 export type MessageSendCommand = {
   requestId: Uuid;
   expectedInquiryVersion: number;
   content: string;
   problemIds: Uuid[];
+  attachmentIds?: Uuid[];
+  discloseAttachmentIds?: Uuid[];
+  replyToMessageId?: Uuid;
 };
 export type MessageReviseCommand = {
   requestId: Uuid;
@@ -373,6 +401,7 @@ export type CaseVersion = {
   origin: string;
   confirmationOrigin: string;
   sourceMessageIds: Uuid[];
+  sourceImageObservationIds?: Uuid[];
   createdAt: string;
 };
 export type CaseApproval = {

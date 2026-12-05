@@ -1,16 +1,20 @@
 package com.hihops.hops.inquiry.service;
 
 import java.time.Clock;
+import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.StreamSupport;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Component;
 
 import com.hihops.hops.agent.domain.AgentRun;
 import com.hihops.hops.agent.service.AgentResultRejectedException;
+import com.hihops.hops.agent.service.ImageEvidenceValidator;
 import com.hihops.hops.inquiry.domain.Inquiry;
 import com.hihops.hops.inquiry.domain.InquiryProblem;
 import com.hihops.hops.inquiry.domain.ProblemStatus;
@@ -31,6 +35,7 @@ import com.hihops.hops.ticket.service.TicketKnowledgeReader;
 import lombok.RequiredArgsConstructor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * 문의 잠금·결과 반영 거래 안에서 안내 대상과 현재 공개 근거를 검증하고 확인 요청까지 함께 저장한다.
@@ -40,6 +45,7 @@ import tools.jackson.databind.json.JsonMapper;
 @Component
 @RequiredArgsConstructor
 public class GuideResultWriter {
+    private final ImageEvidenceValidator imageEvidence;
     private final InquiryProblemRepository problems;
     private final StandardRequestRepository requests;
     private final MessageRepository messages;
@@ -72,7 +78,7 @@ public class GuideResultWriter {
         require(offset >= 0);
         var proposals = result.path("problemProposals");
         require(proposals.isArray());
-        var matching = java.util.stream.StreamSupport.stream(proposals.spliterator(), false)
+        var matching = StreamSupport.stream(proposals.spliterator(), false)
                 .filter(item -> ref.equals(item.path("problemRef").asString())).toList();
         require(matching.size() == 1);
         var proposal = matching.getFirst();
@@ -82,7 +88,7 @@ public class GuideResultWriter {
         require("HOW_TO".equals(proposal.path("intent").asString())
                 && "KNOWLEDGE_QA".equals(proposal.path("processingType").asString()));
         UUID systemId = uuid(proposal.path("reportedSystemCandidateId"));
-        require(java.util.stream.StreamSupport.stream(input.path("systems").spliterator(), false)
+        require(StreamSupport.stream(input.path("systems").spliterator(), false)
                 .anyMatch(system -> systemId.toString().equals(system.path("id").asString())));
         require(matchesReportedSystem(input, ref, systemId));
         var system = systems.findForRead(systemId).orElseThrow(GuideResultWriter::invalid);
@@ -106,8 +112,9 @@ public class GuideResultWriter {
         require(GuideText.fromApproved(body, visible.stream().map(item -> item.title()).toList(), approved));
 
         Set<UUID> sourceIds = sourceMessages(input, ref);
-        statements(proposal.path("facts"), sourceIds, cited, true);
-        statements(proposal.path("assumptions"), sourceIds, cited, false);
+        var imageSources = imageEvidence.confirmedSources(input, ref);
+        statements(proposal.path("facts"), sourceIds, cited, true, imageSources);
+        statements(proposal.path("assumptions"), sourceIds, cited, false, imageSources);
         require(proposal.path("unknowns").isArray());
         proposal.path("unknowns").forEach(GuideResultWriter::text);
         require(proposal.path("details").isObject());
@@ -120,7 +127,7 @@ public class GuideResultWriter {
             problem = problems.saveAndFlush(new InquiryProblem(inquiry, problems.findMaxProblemNo(inquiry.getId()) + 1,
                     title, null, ProblemStatus.GUIDED, run));
         } else {
-            require(java.util.stream.StreamSupport.stream(input.path("problems").spliterator(), false)
+            require(StreamSupport.stream(input.path("problems").spliterator(), false)
                     .anyMatch(item -> ref.equals(item.path("id").asString())));
             require(targetsProblem(input, ref));
             problem = problems.findById(UUID.fromString(ref)).orElseThrow(GuideResultWriter::invalid);
@@ -129,7 +136,7 @@ public class GuideResultWriter {
                     && List.of(ProblemStatus.CLARIFYING, ProblemStatus.SYSTEM_PENDING, ProblemStatus.GUIDED).contains(problem.getProblemStatus())
                     && tickets.findByInquiryProblem_Id(problem.getId()).isEmpty());
         }
-        var now = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        var now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         problem.requestGuideConfirmation(run, now);
         var standard = new StandardRequest(problem, run.getInputVersion(), run, RequestIntent.HOW_TO,
                 WorkType.KNOWLEDGE_QA, system, null, null, summary);
@@ -137,14 +144,10 @@ public class GuideResultWriter {
                 proposal.path("unknowns").toString(), proposal.path("details").toString(), mapper.writeValueAsString(visible));
         requests.saveAndFlush(standard);
         // 사실이 인용한 사용자 메시지를 이 문제에 잇는다. 연결이 없으면 미해결 뒤 티켓 도구의 출처 검증이 거부한다
-        Set<UUID> cites = new HashSet<>();
-        for (String field : List.of("facts", "assumptions")) {
-            for (var statement : proposal.path(field)) cites.addAll(ids(statement.path("sourceMessageIds")));
-        }
-        for (UUID cite : cites) linker.link(inquiry, cite, problem.getId());
+        linker.linkStatements(inquiry, problem.getId(), input, proposal);
 
         var message = messages.findById(answerId).orElseThrow(GuideResultWriter::invalid);
-        var payload = (tools.jackson.databind.node.ObjectNode) mapper.readTree(message.getPayload());
+        var payload = (ObjectNode) mapper.readTree(message.getPayload());
         var storedGuide = payload.putObject("guide").put("problemId", problem.getId().toString()).put("text", body);
         storedGuide.set("evidenceIds", guide.path("evidenceIds"));
         int start = answer.codePointCount(0, offset);
@@ -183,13 +186,22 @@ public class GuideResultWriter {
     }
 
     static void statements(JsonNode values, Set<UUID> messages, Set<UUID> evidence, boolean confirmed) {
+        statements(values, messages, evidence, confirmed, Map.of());
+    }
+
+    static void statements(JsonNode values, Set<UUID> messages, Set<UUID> evidence, boolean confirmed,
+            Map<UUID, String> imageSources) {
         require(values.isArray());
         for (var statement : values) {
             text(statement.path("text"));
             var sources = ids(statement.path("sourceMessageIds"));
             var knowledge = ids(statement.path("knowledgeEvidenceIds"));
+            var images = statement.path("sourceImageObservationIds").isMissingNode() ? Set.<UUID>of()
+                    : ids(statement.path("sourceImageObservationIds"));
+            require(images.size() <= 15 && imageSources.keySet().containsAll(images)
+                    && images.stream().allMatch(id -> imageSources.get(id).equals(statement.path("text").asString())));
             require(messages.containsAll(sources) && evidence.containsAll(knowledge)
-                    && (!confirmed || !sources.isEmpty() || !knowledge.isEmpty()));
+                    && (!confirmed || !sources.isEmpty() || !knowledge.isEmpty() || !images.isEmpty()));
         }
     }
 

@@ -7,13 +7,30 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import com.hihops.hops.agent.domain.RunStatus;
+import com.hihops.hops.agent.repository.AgentRunRepository;
+import com.hihops.hops.inquiry.service.InquiryAnswerHandler;
+import com.hihops.hops.ticket.dto.ResolutionRequestResponse;
+
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 class ResolutionRequestControllerTest extends TicketCommandFixture {
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"WORK_RECORD", "GUIDE"})
+    @ParameterizedTest
+    @ValueSource(strings = {"WORK_RECORD", "GUIDE"})
     void 권한밖_확인요청과_없는_UUID는_조회와_응답에서_같은_404를_반환한다(String source) throws Exception {
         String id;
         if ("WORK_RECORD".equals(source)) {
@@ -22,10 +39,10 @@ class ResolutionRequestControllerTest extends TicketCommandFixture {
         } else {
             var guided = UUID.randomUUID(); var resolution = UUID.randomUUID();
             jdbc.update("INSERT INTO inquiry_problem(id,inquiry_id,problem_no,title,problem_status,confirm_requested_at) VALUES (?,?,2,'안내 문제','GUIDED',now())", guided, inquiry);
-            var request = new com.hihops.hops.ticket.dto.ResolutionRequestResponse(resolution, inquiry, guided, null,
+            var request = new ResolutionRequestResponse(resolution, inquiry, guided, null,
                     "GUIDE", message, 1, 1, "PENDING", "안내", "HOPS_USER", Instant.now(), null);
-            jdbc.update("UPDATE message SET payload=?::jsonb WHERE id=?", mapper.writeValueAsString(java.util.Map.of("resolutionRequest", request,
-                    "guide", java.util.Map.of("problemId", guided, "text", "안내", "evidenceIds", List.of()))), message);
+            jdbc.update("UPDATE message SET payload=?::jsonb WHERE id=?", mapper.writeValueAsString(Map.of("resolutionRequest", request,
+                    "guide", Map.of("problemId", guided, "text", "안내", "evidenceIds", List.of()))), message);
             id = resolution.toString();
         }
         for (var hidden : List.of(id, UUID.randomUUID().toString())) {
@@ -43,15 +60,15 @@ class ResolutionRequestControllerTest extends TicketCommandFixture {
                 .put("requestId", UUID.randomUUID().toString()).put("expectedRequestRevision", 1).put("decision", "RESOLVED"))).andExpect(status().isOk());
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
-    private com.hihops.hops.inquiry.service.InquiryAnswerHandler answers;
-    @org.springframework.beans.factory.annotation.Autowired
-    private com.hihops.hops.agent.repository.AgentRunRepository runs;
-    @org.springframework.beans.factory.annotation.Autowired
-    private org.springframework.transaction.support.TransactionTemplate transaction;
+    @Autowired
+    private InquiryAnswerHandler answers;
+    @Autowired
+    private AgentRunRepository runs;
+    @Autowired
+    private TransactionTemplate transaction;
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    @ParameterizedTest
+    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
     void 마지막_티켓_확인_뒤_분석이_끝나면_현재_문제와_미적용_새문제를_기준으로_문의_상태를_집계한다(
             boolean newProblem, boolean explicitFalse) throws Exception {
         result(command(staff, "/tickets/" + ticket + "/work-records", work("VERIFIED_RESOLUTION")));
@@ -62,15 +79,17 @@ class ResolutionRequestControllerTest extends TicketCommandFixture {
                 mapper.createObjectNode().put("requestId", UUID.randomUUID().toString()).put("expectedRequestRevision", 1).put("decision", "RESOLVED")));
         assertThat(jdbc.queryForObject("SELECT inquiry_status FROM inquiry WHERE id=?", String.class, inquiry)).isEqualTo("IN_PROGRESS");
         var input = mapper.createObjectNode().put("answerMessageId", UUID.randomUUID().toString());
+        input.putArray("messages");
         input.putObject("accessContext").put("actorId", requester.toString()).put("policyRevision", 1);
         var output = mapper.createObjectNode().put("answer", "저장된 처리 결과를 확인했습니다.");
         if (explicitFalse) output.put("requiresFollowUp", false);
         output.putArray("problemProposals");
-        if (newProblem) ((tools.jackson.databind.node.ArrayNode) output.path("problemProposals")).addObject().put("problemRef", "new:remaining");
+        if (newProblem) ((ArrayNode) output.path("problemProposals")).addObject().put("problemRef", "new:remaining");
         transaction.executeWithoutResult(status -> {
             var run = runs.findById(analysis).orElseThrow();
             answers.apply(run, input, output);
-            run.finish(com.hihops.hops.agent.domain.RunStatus.SUCCEEDED, Instant.now());
+            // DB에서 준비한 시작 시각을 기준으로 하여 호스트/DB 시계 차이에 의존하지 않는다.
+            run.finish(RunStatus.SUCCEEDED, run.getStartedAt().plusSeconds(1));
         });
         assertThat(jdbc.queryForObject("SELECT inquiry_status FROM inquiry WHERE id=?", String.class, inquiry))
                 .isEqualTo(newProblem ? "IN_PROGRESS" : "RESOLVED");
@@ -85,7 +104,9 @@ class ResolutionRequestControllerTest extends TicketCommandFixture {
         result(command(requester, "/resolution-requests/" + resolutionId + "/responses",
                 mapper.createObjectNode().put("requestId", UUID.randomUUID().toString()).put("expectedRequestRevision", 1).put("decision", "RESOLVED")));
         var input = mapper.createObjectNode().put("answerMessageId", UUID.randomUUID().toString());
+        input.putArray("messages");
         input.putObject("accessContext").put("actorId", requester.toString()).put("policyRevision", 1);
+        jdbc.update("UPDATE agent_run SET input_snapshot=?::jsonb WHERE id=?", input.toString(), analysis);
         var output = mapper.createObjectNode().put("answer", "문의 내용을 조금 더 알려주시겠어요?")
                 .put("requiresFollowUp", true);
         output.putArray("problemProposals");
@@ -94,7 +115,8 @@ class ResolutionRequestControllerTest extends TicketCommandFixture {
         transaction.executeWithoutResult(status -> {
             var run = runs.findById(analysis).orElseThrow();
             answers.apply(run, input, output);
-            run.finish(com.hihops.hops.agent.domain.RunStatus.SUCCEEDED, Instant.now());
+            // DB에서 준비한 시작 시각을 기준으로 하여 호스트/DB 시계 차이에 의존하지 않는다.
+            run.finish(RunStatus.SUCCEEDED, run.getStartedAt().plusSeconds(1));
         });
         assertThat(jdbc.queryForObject("SELECT inquiry_status FROM inquiry WHERE id=?", String.class, inquiry))
                 .isEqualTo("IN_PROGRESS");
@@ -104,15 +126,17 @@ class ResolutionRequestControllerTest extends TicketCommandFixture {
         result(command(requester, "/inquiries/" + inquiry + "/messages", next));
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void 추가_설명을_요청한_후_마지막_티켓이_해결되어도_문의를_유지한다(boolean newerInputWithoutRun) throws Exception {
         result(command(staff, "/tickets/" + ticket + "/work-records", work("VERIFIED_RESOLUTION")));
         String resolutionId = detail().path("activeResolutionRequest").path("id").asString();
         jdbc.update("UPDATE agent_run SET run_status='RUNNING',completed_at=NULL WHERE id=?", analysis);
         jdbc.update("UPDATE inquiry SET current_run_id=? WHERE id=?", analysis, inquiry);
         var input = mapper.createObjectNode().put("answerMessageId", UUID.randomUUID().toString());
+        input.putArray("messages");
         input.putObject("accessContext").put("actorId", requester.toString()).put("policyRevision", 1);
+        jdbc.update("UPDATE agent_run SET input_snapshot=?::jsonb WHERE id=?", input.toString(), analysis);
         var output = mapper.createObjectNode().put("answer", "문의 내용을 조금 더 알려주시겠어요?")
                 .put("requiresFollowUp", true);
         output.putArray("problemProposals");
@@ -122,7 +146,8 @@ class ResolutionRequestControllerTest extends TicketCommandFixture {
             var run = runs.findById(analysis).orElseThrow();
             String validation = answers.apply(run, input, output);
             run.storeOutcome(output.toString(), validation, null);
-            run.finish(com.hihops.hops.agent.domain.RunStatus.SUCCEEDED, Instant.now());
+            // DB에서 준비한 시작 시각을 기준으로 하여 호스트/DB 시계 차이에 의존하지 않는다.
+            run.finish(RunStatus.SUCCEEDED, run.getStartedAt().plusSeconds(1));
         });
         if (newerInputWithoutRun) jdbc.update("UPDATE inquiry SET version=2 WHERE id=?", inquiry);
         result(command(requester, "/resolution-requests/" + resolutionId + "/responses",
@@ -143,6 +168,7 @@ class ResolutionRequestControllerTest extends TicketCommandFixture {
         jdbc.update("UPDATE agent_run SET run_status='RUNNING',completed_at=NULL WHERE id=?", analysis);
         jdbc.update("UPDATE inquiry SET current_run_id=? WHERE id=?", analysis, inquiry);
         var input = mapper.createObjectNode().put("answerMessageId", UUID.randomUUID().toString());
+        input.putArray("messages");
         input.putObject("accessContext").put("actorId", requester.toString()).put("policyRevision", 1);
         var output = mapper.createObjectNode().put("answer", "문의 내용을 조금 더 알려주시겠어요?")
                 .put("requiresFollowUp", true);
@@ -153,7 +179,8 @@ class ResolutionRequestControllerTest extends TicketCommandFixture {
             var run = runs.findById(analysis).orElseThrow();
             String validation = answers.apply(run, input, output);
             run.storeOutcome(output.toString(), validation, null);
-            run.finish(com.hihops.hops.agent.domain.RunStatus.SUCCEEDED, Instant.now());
+            // DB에서 준비한 시작 시각을 기준으로 하여 호스트/DB 시계 차이에 의존하지 않는다.
+            run.finish(RunStatus.SUCCEEDED, run.getStartedAt().plusSeconds(1));
         });
         // 결과를 적용한 실행의 입력에도 같은 답변 ID가 있다(실제 실행은 접수 때 고정한다).
         jdbc.update("UPDATE agent_run SET input_snapshot=?::jsonb WHERE id=?", input.toString(), analysis);
@@ -168,8 +195,8 @@ class ResolutionRequestControllerTest extends TicketCommandFixture {
                 .isEqualTo("RESOLVED");
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"RESOLVED", "UNRESOLVED"})
+    @ParameterizedTest
+    @ValueSource(strings = {"RESOLVED", "UNRESOLVED"})
     void 문의자_문제투영은_처리기록의_확인요청과_응답후_티켓상태를_반영한다(String decision) throws Exception {
         result(command(staff, "/tickets/" + ticket + "/work-records", work("VERIFIED_RESOLUTION")));
         var request = detail().path("activeResolutionRequest");
@@ -208,11 +235,11 @@ class ResolutionRequestControllerTest extends TicketCommandFixture {
         result(command(staff, "/tickets/" + ticket + "/work-records", work("VERIFIED_RESOLUTION")));
         var id = detail().path("activeResolutionRequest").path("id").asString();
         var body = json("{\"requestId\":\"" + UUID.randomUUID() + "\",\"expectedRequestRevision\":1,\"decision\":\"RESOLVED\"}");
-        var otherBody = (tools.jackson.databind.node.ObjectNode) body.deepCopy(); otherBody.put("requestId", UUID.randomUUID().toString());
+        var otherBody = (ObjectNode) body.deepCopy(); otherBody.put("requestId", UUID.randomUUID().toString());
         var one = command(requester, "/resolution-requests/" + id + "/responses", body);
         var two = command(requester, "/resolution-requests/" + id + "/responses", otherBody);
-        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
-            var results = pool.invokeAll(List.<java.util.concurrent.Callable<org.springframework.mock.web.MockHttpServletResponse>>of(
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var results = pool.invokeAll(List.<Callable<MockHttpServletResponse>>of(
                     () -> mvc.perform(one).andReturn().getResponse(), () -> mvc.perform(two).andReturn().getResponse()));
             var responses = List.of(results.get(0).get(), results.get(1).get());
             assertThat(responses.stream().map(value -> value.getStatus()).toList()).containsExactlyInAnyOrder(200, 409);
@@ -238,17 +265,17 @@ class ResolutionRequestControllerTest extends TicketCommandFixture {
         assertThat(detail().path("state").asString()).isEqualTo("RESOLVED");
         assertThat(jdbc.queryForObject("SELECT inquiry_status FROM inquiry WHERE id=?", String.class, inquiry)).isEqualTo("RESOLVED");
         mvc.perform(as(admin, get("/api/v2/resolution-requests/" + id))).andExpect(status().isNotFound());
-        var next = (tools.jackson.databind.node.ObjectNode) body.deepCopy(); next.put("requestId", UUID.randomUUID().toString());
+        var next = (ObjectNode) body.deepCopy(); next.put("requestId", UUID.randomUUID().toString());
         mvc.perform(command(requester, "/resolution-requests/" + id + "/responses", next)).andExpect(status().isConflict());
     }
 
     @Test void GUIDE_해결은_해당문제만_완료하고_Curator를_만들지_않는다() throws Exception {
         var guided = UUID.randomUUID(); var resolution = UUID.randomUUID();
         jdbc.update("INSERT INTO inquiry_problem(id,inquiry_id,problem_no,title,problem_status,clarify_count,confirm_requested_at) VALUES (?,?,2,'안내 문제','GUIDED',2,now())", guided, inquiry);
-        var request = new com.hihops.hops.ticket.dto.ResolutionRequestResponse(resolution, inquiry, guided, null,
+        var request = new ResolutionRequestResponse(resolution, inquiry, guided, null,
                 "GUIDE", message, 1, 1, "PENDING", "안내 확인", "HOPS_USER", Instant.now(), null);
-        jdbc.update("UPDATE message SET payload=?::jsonb WHERE id=?", mapper.writeValueAsString(java.util.Map.of("resolutionRequest", request,
-                "guide", java.util.Map.of("problemId", guided, "text", "안내", "evidenceIds", List.of()))), message);
+        jdbc.update("UPDATE message SET payload=?::jsonb WHERE id=?", mapper.writeValueAsString(Map.of("resolutionRequest", request,
+                "guide", Map.of("problemId", guided, "text", "안내", "evidenceIds", List.of()))), message);
         var body = json("{\"requestId\":\"" + UUID.randomUUID() + "\",\"expectedRequestRevision\":1,\"decision\":\"RESOLVED\"}");
         result(command(requester, "/resolution-requests/" + resolution + "/responses", body));
         assertThat(jdbc.queryForObject("SELECT problem_status FROM inquiry_problem WHERE id=?", String.class, guided)).isEqualTo("RESOLVED_WITHOUT_TICKET");
@@ -266,29 +293,29 @@ class ResolutionRequestControllerTest extends TicketCommandFixture {
         assertThat(result(command(requester, path, body))).isEqualTo(first);
         assertThat(detail().path("state").asString()).isEqualTo("IN_PROGRESS");
         assertThat(detail().path("activeResolutionRequest").path("requestRevision").asInt()).isEqualTo(2);
-        var duplicate = (tools.jackson.databind.node.ObjectNode) body.deepCopy(); duplicate.put("requestId", UUID.randomUUID().toString());
+        var duplicate = (ObjectNode) body.deepCopy(); duplicate.put("requestId", UUID.randomUUID().toString());
         mvc.perform(command(requester, path, duplicate)).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("RESOLUTION_REVISION_CONFLICT"));
         for (var kind : List.of("PROGRESS", "FAILED_ATTEMPT")) {
-            var next = (tools.jackson.databind.node.ObjectNode) work(kind);
+            var next = (ObjectNode) work(kind);
             next.put("expectedTicketRevision", detail().path("ticketRevision").asInt());
             result(command(staff, "/tickets/" + ticket + "/work-records", next));
         }
         assertThat(detail().path("workRecords").size()).isEqualTo(3);
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void GUIDE_미해결은_해당문제의_기존_분류와_버전과_질문횟수로_재분석한다(boolean hasStandardRequest) throws Exception {
         var guided = UUID.randomUUID(); var resolution = UUID.randomUUID();
         jdbc.update("INSERT INTO inquiry_problem(id,inquiry_id,problem_no,title,problem_status,clarify_count,confirm_requested_at) VALUES (?,?,2,'안내 문제','GUIDED',2,now())", guided, inquiry);
         if (hasStandardRequest) {
             jdbc.update("INSERT INTO standard_request(id,inquiry_problem_id,inquiry_version,agent_run_id,intent,work_type,reported_system_id,responsible_system_id,summary) VALUES (?,?,1,?,'HOW_TO','KNOWLEDGE_QA',?,?,'기존 안내 요청')", UUID.randomUUID(), guided, analysis, system, system);
         }
-        var request = new com.hihops.hops.ticket.dto.ResolutionRequestResponse(resolution, inquiry, guided, null,
+        var request = new ResolutionRequestResponse(resolution, inquiry, guided, null,
                 "GUIDE", message, 1, 1, "PENDING", "안내 후 확인", "HOPS_USER", Instant.now(), null);
-        jdbc.update("UPDATE message SET payload=?::jsonb WHERE id=?", mapper.writeValueAsString(java.util.Map.of("resolutionRequest", request,
-                "guide", java.util.Map.of("problemId", guided, "text", "안내", "evidenceIds", List.of()))), message);
+        jdbc.update("UPDATE message SET payload=?::jsonb WHERE id=?", mapper.writeValueAsString(Map.of("resolutionRequest", request,
+                "guide", Map.of("problemId", guided, "text", "안내", "evidenceIds", List.of()))), message);
         result(as(requester, get("/api/v2/resolution-requests/" + resolution)));
         mvc.perform(as(staff, get("/api/v2/resolution-requests/" + resolution))).andExpect(status().isNotFound());
         var body = json("{\"requestId\":\"" + UUID.randomUUID() + "\",\"expectedRequestRevision\":1,\"decision\":\"UNRESOLVED\"}");

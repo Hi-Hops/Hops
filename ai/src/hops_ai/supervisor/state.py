@@ -86,6 +86,7 @@ def create_initial_state(request: AiRunRequest, *, judgment: bool = False) -> Su
         relations={},
         decisions={},
         questions={},
+        imageObservations={},
         evidence=evidence,
         guide=None,
         answer=None,

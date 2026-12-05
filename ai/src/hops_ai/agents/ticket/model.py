@@ -13,8 +13,14 @@ from hops_ai.agents.ticket.proposal import (
 from hops_ai.contracts.domain import AgentRole
 from hops_ai.contracts.roles import TicketResult
 from hops_ai.contracts.state import RoleRequest, SupervisorState
+from hops_ai.contracts.types import QUESTION_LIMIT
 from hops_ai.contracts.wire import ProblemProposal, StandardRequestBody, TicketProposal
 from hops_ai.harness.errors import OutputRejected
+from hops_ai.rules.image_publication import (
+    publication_problem,
+    requires_image_publication,
+    source_segments,
+)
 from hops_ai.rules.intent_policy import is_guide_type, is_ticketable
 from hops_ai.rules.progress import (
     get_problem_knowledge,
@@ -41,6 +47,11 @@ class ModelTicketAgent:
             ref: p
             for ref, p in state["problems"].items()
             if ref in pending
+            and not (
+                any(item.problemRef == ref for item in state["imageObservations"].values())
+                and next((p.questionCount for p in state["input"].problems if p.id == ref), 0)
+                < QUESTION_LIMIT
+            )
             and p.reportedSystemCandidateId is not None
             and (
                 is_ticketable(p.processingType)
@@ -60,6 +71,7 @@ class ModelTicketAgent:
             problems = {ref: problems[ref] for ref in call.targets}
         if not problems:
             raise OutputRejected("티켓으로 제안할 수 있는 문제가 없다")
+        problems = {ref: publication_problem(state, p) for ref, p in problems.items()}
 
         # 병합된 근거만 사용하며 모델 입력 전 접근 범위를 다시 검사한다.
         knowledge_by_problem = {ref: get_problem_knowledge(state, ref) for ref in problems}
@@ -74,9 +86,19 @@ class ModelTicketAgent:
                     item.model_dump(mode="json") for item in knowledge_by_problem[ref].values()
                 ],
                 "messages": [
-                    {"id": m.id, "content": m.content}
+                    {
+                        "id": m.id,
+                        "content": "\n".join(source_segments(state["input"], m, ref))
+                        if requires_image_publication(state["input"])
+                        else m.content,
+                    }
                     for m in state["input"].messages
                     if m.id in allowed and m.sender == "USER"
+                ],
+                "imageObservationContext": [
+                    item.model_dump(mode="json")
+                    for item in state["input"].imageObservationContext
+                    if item.problemId == ref and item.state == "CONFIRMED"
                 ],
             }
         response = await services.llm.generate(
@@ -136,7 +158,10 @@ class ModelTicketAgent:
             )
             required = {
                 evidence_id
-                for fact in [*problem.facts, *problem.assumptions]
+                for fact in [
+                    *state["problems"][problem.problemRef].facts,
+                    *state["problems"][problem.problemRef].assumptions,
+                ]
                 for evidence_id in fact.knowledgeEvidenceIds
             }
             required.update(source_id for source_id in ids if source_id in knowledge)
@@ -150,7 +175,11 @@ class ModelTicketAgent:
                 raise OutputRejected("표준 요청의 지식 출처를 확인할 수 없다")
             proposal = TicketProposal(
                 problemRef=problem.problemRef,
-                title=decision.title,
+                title=(
+                    problem.summary[:200]
+                    if requires_image_publication(state["input"])
+                    else decision.title
+                ),
                 processingType=(
                     "REVIEW_REQUIRED"
                     if is_guide_type(problem.processingType)

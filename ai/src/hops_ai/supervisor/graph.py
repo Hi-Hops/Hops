@@ -17,9 +17,12 @@ from hops_ai.agents.base import Agent, PendingAgent, pending_agents
 from hops_ai.contracts.domain import AgentRole
 from hops_ai.contracts.execution import RunKind
 from hops_ai.contracts.roles import InquiryResult
+from hops_ai.contracts.types import QUESTION_LIMIT
 from hops_ai.contracts.wire import AiResult, AiRunRequest
 from hops_ai.harness.errors import InputRejected, OutputRejected
 from hops_ai.rules.legal_actions import legal_actions, run_actions
+from hops_ai.services.attachments import SpringImageReader, prepare_run_images
+from hops_ai.services.image_guard import LocalImageGuard
 from hops_ai.services.shared import SharedServices
 from hops_ai.supervisor.choices import Choices, compute_choices
 from hops_ai.supervisor.decision import (
@@ -97,6 +100,8 @@ class Supervisor:
         restrict_roles: bool = False,
         problem_actions: bool = False,
         fast_intake_questions: bool = False,
+        image_reader: SpringImageReader | None = None,
+        image_guard: LocalImageGuard | None = None,
     ) -> None:
         """역할 목록을 복사한다. 역할의 호출 순서는 실행 중 모델이 선택한다.
 
@@ -108,6 +113,8 @@ class Supervisor:
         # 참이면 상담 실행을 문제별 행동 경로로 돈다(판정 모드). 사례 초안은 기존 경로 그대로다.
         self._problem_actions = problem_actions
         self._fast_intake_questions = fast_intake_questions
+        self._image_reader = image_reader
+        self._image_guard = image_guard
 
     async def analyze(self, request: AiRunRequest, services: SharedServices) -> AiResult:
         """문의 분석 또는 사례 초안 실행을 최종 AiResult로 반환한다.
@@ -130,6 +137,13 @@ class Supervisor:
         """
         if not isinstance(request, AiRunRequest) or not isinstance(services, SharedServices):
             raise InputRejected("실행 요청과 공유 서비스가 필요하다")
+        has_images = any(message.imageAttachments for message in request.messages)
+        if has_images and (
+            self._image_reader is None
+            or self._image_guard is None
+            or services.tracing.capture_content
+        ):
+            raise InputRejected("이미지 실행의 안전한 연결이 준비되지 않았다")
         # 판정 모드는 상담 실행에서만 쓴다. 사례 초안은 Curator를 쓰는 기존 경로다.
         judgment = self._problem_actions and request.kind == RunKind.INQUIRY_ANALYSIS
         initial = create_initial_state(request, judgment=judgment)
@@ -141,9 +155,24 @@ class Supervisor:
             # 각 순환은 모델 호출을 소비한다. 그래프 자체 한도도 호출 상한에 맞춘다.
             limit = min(request.limits.maxModelCalls, services.runtime.budget.max_llm_calls)
             recursion_limit = PROBLEM_GRAPH_RECURSION_LIMIT if judgment else 2 * limit + 4
-            await runtime.run(self._stream(runtime, last, recursion_limit, judgment=judgment))
+
+            async def execute() -> None:
+                if has_images:
+                    assert self._image_reader is not None
+                    assert self._image_guard is not None
+                    prepared = await prepare_run_images(
+                        request, runtime.services.runtime, self._image_reader, self._image_guard
+                    )
+                    runtime.attach_images(prepared)
+                    # 이미지가 있는 입력은 종료/인사 선택으로 분석을 건너뛰지 않는다.
+                    # 기존 Inquiry 역할을 한 번 먼저 실행하고 이후 조율은 Supervisor가 담당한다.
+                    last.state = await self._call_role(runtime, last.state, AgentRole.INQUIRY)
+                await self._stream(runtime, last, recursion_limit, judgment=judgment)
+
+            await runtime.run(execute())
             # 비동기 실행의 취소·마감 검사를 마친 뒤 결과를 한 번만 고정한다.
-            candidate = finalize_result(runtime.sync_state(last.state))
+            state = runtime.sync_state(last.state)
+            candidate = finalize_result(state)
             # 본문·출처 검증에 걸린 시간도 서버의 더 짧은 실행 기한에 포함한다.
             # 검사에 실패하면 마지막 확정 State는 FINALIZING이므로 안전한 실패로 끝낼 수 있다.
             services.runtime.ensure_active()
@@ -368,6 +397,14 @@ class Supervisor:
         if not pending:
             return {}
         options = {ref: legal_actions(problem_facts(state, ref)) for ref in pending}
+        for ref in pending:
+            original = next((item for item in state["input"].problems if item.id == ref), None)
+            if (
+                (original.questionCount if original else 0) < QUESTION_LIMIT
+                and "ASK" in options[ref]
+                and any(item.problemRef == ref for item in state["imageObservations"].values())
+            ):
+                options[ref] = frozenset({"ASK"})
         # 정정 직후에는 기존 범위의 판단을 재사용할 수 없으므로 새 범위를 먼저 검색한다.
         for problem in state["input"].problems:
             if problem.reportedSystemCorrectionMessageId and "SEARCH" in options.get(

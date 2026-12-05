@@ -1,5 +1,6 @@
 import { isRecord, isUuid } from './wire';
 import type * as D from './types/hopsSystem1';
+import { contentError } from '@/shared/lib/content';
 
 type Check = (value: unknown) => boolean;
 const str: Check = (v) => typeof v === 'string' && v.trim().length > 0;
@@ -63,6 +64,7 @@ const resource = obj({
     'CASE',
     'INDEX_JOB',
     'CASE_GENERATION',
+    'IMAGE_ATTACHMENT',
   ),
   id: isUuid,
 });
@@ -87,18 +89,89 @@ const related = obj({
   revisions: list(revision),
   createdAt: time,
 });
-const message = obj({
+const messageShape = obj({
   id: isUuid,
   inquiryId: isUuid,
   requestId: nullable(isUuid),
   revision: positive,
   sequenceNo: positive,
   sender: one('USER', 'AI'),
-  content: str,
+  content: text,
   problemIds: list(isUuid),
-  revisions: list(revision),
+  revisions: list(obj({ revisionNo: positive, content: text, createdAt: time })),
   createdAt: time,
 });
+const imageAttachment = obj({
+  id: isUuid,
+  mediaType: one('image/png'),
+  byteSize: (value) => positive(value) && Number(value) <= 8 * 1024 * 1024,
+});
+const imageMetadataShape = obj({
+  id: isUuid,
+  state: one('PENDING', 'READY', 'BOUND', 'EXPIRED'),
+  mediaType: one('image/png'),
+  byteSize: (value) => positive(value) && Number(value) <= 8 * 1024 * 1024,
+  createdAt: time,
+  expiresAt: nullable(time),
+  messageId: nullable(isUuid),
+  linkRevision: integer,
+  problemIds: list(isUuid),
+});
+const imageMetadata: Check = (value) =>
+  imageMetadataShape(value) &&
+  isRecord(value) &&
+  Array.isArray(value.problemIds) &&
+  value.problemIds.length <= 100 &&
+  new Set(value.problemIds).size === value.problemIds.length &&
+  ((value.analysisRevision === undefined && value.analysisProblemIds === undefined) ||
+    (integer(value.analysisRevision) &&
+      Array.isArray(value.analysisProblemIds) &&
+      value.analysisProblemIds.length <= 100 &&
+      value.analysisProblemIds.every(isUuid) &&
+      new Set(value.analysisProblemIds).size === value.analysisProblemIds.length)) &&
+  (value.state === 'BOUND' ? isUuid(value.messageId) : value.messageId === null);
+const imageObservation = obj({
+  observationId: isUuid,
+  observationRevision: positive,
+  attachmentId: isUuid,
+  problemId: isUuid,
+  text: (value) => str(value) && Array.from(String(value)).length <= 400,
+  state: one('UNCONFIRMED', 'CONFIRMED', 'INCORRECT', 'UNKNOWN'),
+});
+const message: Check = (value) =>
+  messageShape(value) &&
+  isRecord(value) &&
+  (value.sender === 'USER'
+    ? contentError(
+        String(value.content),
+        Array.isArray(value.attachments) && value.attachments.length > 0,
+      ) === null &&
+      (value.revisions as D.MessageRevision[]).every(
+        (item) =>
+          contentError(
+            item.content,
+            Array.isArray(value.attachments) && value.attachments.length > 0,
+          ) === null,
+      )
+    : str(value.content) &&
+      (value.revisions as D.MessageRevision[]).every((item) => str(item.content))) &&
+  (!('attachments' in value) ||
+    (Array.isArray(value.attachments) &&
+      value.sender === 'USER' &&
+      value.attachments.length <= 5 &&
+      value.attachments.every(imageAttachment) &&
+      new Set(value.attachments.map((item: D.ImageAttachment) => item.id)).size ===
+        value.attachments.length)) &&
+  (!('imageObservationQuestions' in value) ||
+    (value.sender === 'AI' &&
+      Array.isArray(value.imageObservationQuestions) &&
+      value.imageObservationQuestions.length <= 15 &&
+      value.imageObservationQuestions.every(imageObservation) &&
+      new Set(
+        value.imageObservationQuestions.map(
+          (item: D.ImageObservationQuestion) => item.observationId,
+        ),
+      ).size === value.imageObservationQuestions.length));
 const runShape = obj({
   id: isUuid,
   inquiryId: isUuid,
@@ -191,11 +264,19 @@ const problem = obj({
   ticket: nullable(ticket),
   activeResolutionRequest: nullable(resolution),
 });
-const statement = obj({
+const statementShape = obj({
   text: str,
   sourceMessageIds: list(isUuid),
   knowledgeEvidenceIds: list(isUuid),
 });
+const imageSources: Check = (value) =>
+  isRecord(value) &&
+  (!('sourceImageObservationIds' in value) ||
+    (Array.isArray(value.sourceImageObservationIds) &&
+      value.sourceImageObservationIds.length <= 15 &&
+      value.sourceImageObservationIds.every(isUuid) &&
+      new Set(value.sourceImageObservationIds).size === value.sourceImageObservationIds.length));
+const statement: Check = (value) => statementShape(value) && imageSources(value);
 const standardRequest = obj({
   id: isUuid,
   problemId: isUuid,
@@ -301,7 +382,7 @@ const caseSummary = obj({
   generationState: str,
   updatedAt: time,
 });
-const caseVersion = obj({
+const caseVersionShape = obj({
   id: isUuid,
   caseVersion: positive,
   state: str,
@@ -325,6 +406,7 @@ const caseVersion = obj({
   sourceMessageIds: list(isUuid),
   createdAt: time,
 });
+const caseVersion: Check = (value) => caseVersionShape(value) && imageSources(value);
 const approval = obj({ caseId: isUuid, caseVersion: positive, approvedBy: user, approvedAt: time });
 const indexResult = obj({
   jobId: isUuid,
@@ -353,6 +435,17 @@ export const readLogin = (v: unknown) =>
   checked(v, obj({ accessToken: str, expiresAt: time, user: currentUser })) as D.LoginResponse;
 export const readSystems = (v: unknown) => checked(v, list(system)) as D.SupportedSystem[];
 export const readReceipt = (v: unknown) => checked(v, receipt) as D.CommandReceipt;
+export const readImageMetadata = (v: unknown) =>
+  checked(v, imageMetadata) as D.ImageAttachmentMetadata;
+export const readTicketImages = (v: unknown) =>
+  checked(
+    v,
+    (value) =>
+      Array.isArray(value) &&
+      value.length <= 5 &&
+      value.every(imageAttachment) &&
+      new Set(value.map((item: D.ImageAttachment) => item.id)).size === value.length,
+  ) as D.ImageAttachment[];
 export const readInquiry = (v: unknown) => checked(v, inquiry) as D.InquiryResult;
 export const readInquiries = (v: unknown) => checked(v, page(summary)) as D.Page<D.InquirySummary>;
 export const readMessages = (v: unknown) =>

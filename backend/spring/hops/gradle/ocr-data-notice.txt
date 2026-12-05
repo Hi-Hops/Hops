@@ -1,0 +1,9 @@
+Tesseract tessdata_fast language data: eng.traineddata and kor.traineddata
+Source: https://github.com/tesseract-ocr/tessdata_fast
+Release: 4.1.0
+Commit: 65727574dfcd264acbb0c3e07860e4e9e9b22185
+License: Apache License, Version 2.0
+License source: https://github.com/tesseract-ocr/tessdata_fast/blob/65727574dfcd264acbb0c3e07860e4e9e9b22185/LICENSE
+
+The original language data is redistributed without modification.
+Build preparation verifies the SHA-256 of each file before packaging.

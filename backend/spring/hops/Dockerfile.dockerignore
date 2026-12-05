@@ -5,6 +5,9 @@
 !build.gradle.kts
 !gradle/
 gradle/*
+!gradle/ocr-data.gradle.kts
+!gradle/ocr-data-notice.txt
+!gradle/ocr-data-LICENSE.txt
 !gradle/wrapper/
 gradle/wrapper/*
 !gradle/wrapper/gradle-wrapper.jar

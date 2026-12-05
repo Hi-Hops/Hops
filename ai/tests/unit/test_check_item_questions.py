@@ -437,7 +437,7 @@ def test_an_asked_item_outside_this_lookup_is_not_shown() -> None:
 def test_prompt_rules_keep_user_replies_out_of_the_evidence() -> None:
     from hops_ai.agents.knowledge.assessment import PROMPT_VERSION, SYSTEM_PROMPT
 
-    assert PROMPT_VERSION == "knowledge.assessment.v6"
+    assert PROMPT_VERSION == "knowledge.assessment.v7"
     assert "userReplies" in SYSTEM_PROMPT and "evidence가 아니다" in SYSTEM_PROMPT
     assert "userStatements" in SYSTEM_PROMPT
 

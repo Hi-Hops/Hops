@@ -40,7 +40,13 @@ export function requestOverview(request: StandardRequest) {
   );
   const groups = new Map<string, Map<string, string>>();
 
-  for (const { text } of request.confirmedFacts) {
+  for (const { text, sourceImageObservationIds } of request.confirmedFacts) {
+    if (sourceImageObservationIds?.length) {
+      const group = groups.get('확인한 이미지 관찰') ?? new Map<string, string>();
+      group.set(text, text);
+      groups.set('확인한 이미지 관찰', group);
+      continue;
+    }
     const separator = text.indexOf(':');
     const label = separator < 0 ? undefined : factLabels.get(text.slice(0, separator).trim());
     const content = label ? text.slice(separator + 1).trim() : text.trim();

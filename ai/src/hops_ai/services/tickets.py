@@ -17,6 +17,7 @@ from hops_ai.contracts.wire import (
 )
 from hops_ai.harness.context import RunContext
 from hops_ai.harness.errors import ComponentNotReady, InputRejected, OutputRejected, PolicyDenied
+from hops_ai.rules.image_publication import requires_image_publication, source_ranges
 from hops_ai.services.tools.registry import ToolRegistry, ToolSpec
 from hops_ai.settings import Settings
 
@@ -59,7 +60,14 @@ def creation_command(
     if not {item.id for item in proposal.standardRequestSnapshot.knowledge} <= knowledge_ids:
         raise OutputRejected("티켓 저장 요청에 대상 문제 밖의 지식이 포함됐다")
     ids = set(proposal.evidenceIds + proposal.standardRequestSnapshot.responsibilityEvidenceIds)
-    facts = [*problem.facts, *problem.assumptions]
+    facts = (
+        [
+            *proposal.standardRequestSnapshot.confirmedFacts,
+            *proposal.standardRequestSnapshot.assumptions,
+        ]
+        if requires_image_publication(request)
+        else [*problem.facts, *problem.assumptions]
+    )
     for fact in facts:
         ids.update(fact.sourceMessageIds)
     links = []
@@ -78,7 +86,21 @@ def creation_command(
             texts.append(text)
         ranges = []
         for text in texts:
-            start = message.content.find(text) if text.strip() else -1
+            start = -1
+            if text.strip():
+                if requires_image_publication(request):
+                    start = next(
+                        (
+                            found
+                            for begin, end in source_ranges(request, message, problem.problemRef)
+                            if (found := message.content.find(text, begin, end)) >= 0
+                        ),
+                        -1,
+                    )
+                    if start < 0:
+                        raise OutputRejected("업무 공개 인용이 대상 문제의 허용 구간에 없습니다")
+                else:
+                    start = message.content.find(text)
             if start >= 0:
                 ranges.append((start, start + len(text)))
         if message.sender != "USER" or not ranges:

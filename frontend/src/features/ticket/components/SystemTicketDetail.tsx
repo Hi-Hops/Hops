@@ -31,6 +31,7 @@ import { TicketAssistance } from './TicketAssistance';
 import { WorkRecordEditor } from './WorkRecordEditor';
 import { TicketCorrection } from './TicketCorrection';
 import { CaseGenerationPanel } from './CaseGenerationPanel';
+import { TicketImages } from './TicketImages';
 import styles from './Tickets.module.css';
 import workflow from './Workflow.module.css';
 
@@ -155,7 +156,7 @@ function RequestOverview({ ticket }: RequestContentProps) {
           )}
           {!!factGroups.length && (
             <>
-              <h4>대화에서 확인한 내용</h4>
+              <h4>확인한 내용과 출처</h4>
               <div className={styles.factGroups}>
                 {factGroups.map(({ label, facts }) => (
                   <details key={label}>
@@ -294,6 +295,9 @@ function RequestContent({ ticket }: RequestContentProps) {
             <KnowledgeItem key={item.id} item={item} ticket={ticket} />
           ))}
         </details>
+      )}
+      {import.meta.env.VITE_CHAT_IMAGE_ATTACHMENTS === 'true' && (
+        <TicketImages ticketId={ticket.id} />
       )}
     </div>
   );

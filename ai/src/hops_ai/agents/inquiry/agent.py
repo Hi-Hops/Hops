@@ -19,15 +19,19 @@ from hops_ai.agents.inquiry.extraction import (
     MAX_OUTPUT_TOKENS,
     MAX_PROBLEMS,
     PROMPT_VERSION,
-    SYSTEM_PROMPT,
     ExtractedProblem,
     InquiryExtraction,
-    build_user_payload,
     extraction_schema,
     ground,
     ground_unknown,
 )
 from hops_ai.agents.inquiry.forms import FIELD_LABELS, QuestionPlan, plan_next
+from hops_ai.agents.inquiry.image_fields import (
+    image_field_hints,
+    readable_fields,
+    text_gap_question,
+)
+from hops_ai.agents.inquiry.image_input import extraction_messages, observation_sources
 from hops_ai.agents.inquiry.question_text import (
     MAX_OUTPUT_TOKENS as QUESTION_MAX_OUTPUT_TOKENS,
 )
@@ -49,11 +53,12 @@ from hops_ai.agents.inquiry.question_text import (
     build_user_payload as build_question_payload,
 )
 from hops_ai.contracts.domain import AgentRole
-from hops_ai.contracts.roles import InquiryResult, ProblemAnalysis
+from hops_ai.contracts.roles import ImageFieldHint, ImageKeyword, InquiryResult, ProblemAnalysis
 from hops_ai.contracts.state import RoleRequest
 from hops_ai.contracts.types import QUESTION_LIMIT
 from hops_ai.contracts.wire import (
     EvidenceStatement,
+    ImageObservationProposal,
     InputProblem,
     Intent,
     ProblemProposal,
@@ -63,11 +68,13 @@ from hops_ai.contracts.wire import (
 )
 from hops_ai.harness.errors import OutputRejected, TransientError
 from hops_ai.rules.analysis import (
+    MAX_KEYWORDS,
     allowed_feature_ids,
     normalize_keywords,
     select_feature_candidates,
     user_texts,
 )
+from hops_ai.rules.image_evidence import observation_facts
 from hops_ai.rules.intent_policy import is_guide_type, policy_for
 from hops_ai.rules.progress import get_problem_message_ids, problems_without_guide, searched_queries
 from hops_ai.rules.proposals import validate_problem_ref
@@ -107,6 +114,8 @@ class ExtractionInquiryAgent:
         no_guide = problems_without_guide(call.state)
         extraction = await self._extract(call, services)
         services.runtime.ensure_active()
+        image_sources = observation_sources(extraction, request)
+        field_hints = image_field_hints(extraction, request)
         if not extraction.problems:
             # 문의로 볼 내용을 찾지 못했다. 문제를 지어내지 않고 빈 결과를 돌려주면
             # Supervisor가 대화 응답(REPLY)으로 사용자에게 다시 묻는다.
@@ -118,13 +127,18 @@ class ExtractionInquiryAgent:
         problems: list[ProblemProposal] = []
         questions: list[QuestionProposal] = []
         analysis: list[ProblemAnalysis] = []
+        observations: list[ImageObservationProposal] = []
+        handled_observations = 0
         texts = user_texts(request)
         new_count = 0
         seen_existing: set[str] = set()
-        for extracted in extraction.problems[:MAX_PROBLEMS]:
+        for index, extracted in enumerate(extraction.problems[:MAX_PROBLEMS]):
             grounded = ground(extracted, messages)
             unknown = ground_unknown(extracted, messages)
-            cited = {message_id for message_id, _ in grounded.values()} | set(unknown.values())
+            text_cited = {message_id for message_id, _ in grounded.values()} | set(unknown.values())
+            image_claims = image_sources.get(index, [])
+            hints = field_hints.get(index, [])
+            cited = text_cited | {source.id for _, source, _ in image_claims}
             ref = extracted.problemRef
             if "problemRef" not in extracted.model_fields_set:
                 # 이전 추출 형식에서만 원문의 연결로 기존 문제를 찾는다. 명시적 null은 신규 문제다.
@@ -145,13 +159,46 @@ class ExtractionInquiryAgent:
                 validate_problem_ref(call.state, ref)
                 original = existing[ref]
             else:
-                if existing and not cited:
+                if (existing or services.image_inputs) and not cited:
                     continue
                 ref = f"new:{new_count + 1}"
             allowed = get_problem_message_ids(call.state, ref)
-            if cited - allowed:
+            if text_cited - allowed:
                 # 다른 문제에 연결된 답변이나 미연결 원문을 기존 문제에 넣지 않는다.
                 continue
+            for _, source, image_ref in image_claims:
+                if image_ref.analysisProblemIds:
+                    if ref not in image_ref.analysisProblemIds:
+                        raise OutputRejected("이미지 관찰이 선택한 문제 범위를 벗어났습니다")
+                elif source.id not in allowed:
+                    raise OutputRejected("이미지 관찰의 메시지가 해당 문제의 허용 출처가 아닙니다")
+            for hint in hints:
+                image_ref = next(
+                    image
+                    for image in messages[hint.messageId].imageAttachments
+                    if image.attachmentId == hint.attachmentId
+                )
+                if (image_ref.analysisProblemIds and ref not in image_ref.analysisProblemIds) or (
+                    not image_ref.analysisProblemIds and hint.messageId not in allowed
+                ):
+                    raise OutputRejected("이미지 판독 항목의 메시지가 문제의 허용 출처가 아닙니다")
+            if image_claims:
+                # 화면의 로고/메뉴만으로 보고 시스템이나 사용자 요청 의도를 확정하지 않는다.
+                text_supports_system = any(
+                    system.code == extracted.systemCode
+                    and any(
+                        system.name.casefold() in messages[mid].content.casefold()
+                        or system.code.casefold() in messages[mid].content.casefold()
+                        for mid in cited & allowed
+                    )
+                    for system in request.systems
+                )
+                changes = {} if text_supports_system else {"systemCode": None}
+                if not any(
+                    messages[mid].content for mid in cited & allowed
+                ) and extracted.intent not in ("OBSERVED_SYMPTOM", "UNKNOWN"):
+                    changes["intent"] = "UNKNOWN"
+                extracted = extracted.model_copy(update=changes)
             if original is None:
                 new_count += 1
             else:
@@ -160,6 +207,11 @@ class ExtractionInquiryAgent:
                 seen_existing.add(ref)
             # 같은 실행에서 앞서 만든 같은 문제. 다시 호출돼도 이전 확인 사실을 이어받는다.
             previous = call.state["problems"].get(ref)
+            selected_systems = {
+                messages[mid].reportedSystemId
+                for mid in (cited or allowed) & allowed
+                if messages[mid].reportedSystemId is not None
+            }
             problem, question = _assemble(
                 ref,
                 original,
@@ -171,10 +223,68 @@ class ExtractionInquiryAgent:
                 guide_first=self._guide_first,
                 knowledge_empty=ref in no_guide,
                 previous=previous,
+                selected_system_id=next(iter(selected_systems))
+                if len(selected_systems) == 1
+                else None,
+                image_fields=hints,
+            )
+            # 확인 사실은 저장 관찰의 정확한 문구와 ID를 코드가 옮긴다. 화면 추측은 승격하지 않는다.
+            confirmed = observation_facts(request, ref)
+            problem = problem.model_copy(
+                update={
+                    "facts": [
+                        *problem.facts,
+                        *[fact for fact in confirmed if fact not in problem.facts],
+                    ]
+                }
             )
             problems.append(problem)
+            if image_claims and not text_cited and not confirmed:
+                problem = problem.model_copy(
+                    update={"summary": ("이미지 관찰(미확인): " + problem.summary)[:4000]}
+                )
+                problems[-1] = problem
+            for claim, source, _ in image_claims:
+                handled_observations += 1
+                if any(
+                    old.attachmentId == claim.attachmentId
+                    and old.messageId == source.id
+                    and old.messageRevision == source.revision
+                    and old.problemId == ref
+                    for old in request.imageObservationContext
+                ):
+                    # 같은 이미지·메시지 버전·문제의 저장 관찰을 재사용한다. 모델의 문구
+                    # 변경으로 확인/부정/보류 상태를 초기화하거나 같은 질문을 다시 만들지 않는다.
+                    continue
+                number = 1 + sum(item.attachmentId == claim.attachmentId for item in observations)
+                observations.append(
+                    ImageObservationProposal(
+                        observationRef=f"image-{claim.attachmentId}-{number}",
+                        attachmentId=claim.attachmentId,
+                        messageId=source.id,
+                        messageRevision=source.revision,
+                        problemRef=ref,
+                        text=claim.text,
+                        questionRef=None,
+                    )
+                )
             # 질문을 미루면(문제별 행동 경로) 분석은 문제와 검색 힌트만 만든다. 질문은 ASK 행동이
             # 고른 뒤에 만든다.
+            if (
+                question is None
+                and problem.intent != "OUT_OF_SCOPE"
+                and (original.questionCount if original else 0) < QUESTION_LIMIT
+                and any(item.problemRef == ref for item in observations)
+            ):
+                question = QuestionProposal(
+                    problemRef=ref,
+                    bundleRef=(
+                        f"image-confirm-{ref.replace(':', '-')}-"
+                        f"{(original.questionCount if original else 0) + 1}"
+                    ),
+                    text="화면에서 파악한 내용이 맞는지 아래 이미지 관찰을 확인해 주세요.",
+                    requestedFields=[],
+                )
             if question is not None and not self._defer_questions:
                 questions.append(question)
             # 검색 힌트는 사실이 아니라서 인용 대조 대신 규칙으로 정리한다. 기능 후보는 코드가 정한
@@ -183,19 +293,29 @@ class ExtractionInquiryAgent:
                 ProblemAnalysis(
                     problemRef=ref,
                     keywords=list(normalize_keywords(extracted.keywords, texts)),
+                    imageKeywords=_image_keywords(
+                        extracted.keywords,
+                        observations,
+                        ref,
+                        list(normalize_keywords(extracted.keywords, texts)),
+                    ),
                     featureCandidates=list(
                         select_feature_candidates(
                             extracted.featureCandidates,
                             allowed_feature_ids(request, problem.reportedSystemCandidateId),
                         )
                     ),
+                    imageFields=hints,
                 )
             )
+        if handled_observations != len(extraction.imageObservations):
+            raise OutputRejected("일부 이미지 관찰을 검증된 문제에 연결하지 못했습니다")
         return InquiryResult(
             invocationId=call.invocation_id,
             problems=problems,
             questions=questions,
             analysis=analysis,
+            imageObservations=observations,
         )
 
     async def _ask(self, call: RoleRequest, services: SharedServices) -> InquiryResult:
@@ -218,7 +338,17 @@ class ExtractionInquiryAgent:
             problem.id == ref and problem.reportedSystemCorrectionMessageId
             for problem in call.state["input"].problems
         )
-        if self._generate_questions and plan.action == "ASK" and not corrected:
+        analysis = call.state["analysis"].get(ref)
+        text_gap = analysis is not None and any(
+            hint.text is None and hint.field in plan.fields for hint in analysis.imageFields
+        )
+        if (
+            self._generate_questions
+            and plan.action == "ASK"
+            and plan.fields
+            and not corrected
+            and not text_gap
+        ):
             text, fallback = await self._write_question(call, ref, plan, services)
             source = "MODEL" if text is not None else "FIXED_FALLBACK"
         question = question_from_plan(call.state, ref, plan, text)
@@ -277,10 +407,7 @@ class ExtractionInquiryAgent:
         request = call.state["input"]
         response = await services.llm.generate(
             LLMRequest(
-                messages=[
-                    LLMMessage("system", SYSTEM_PROMPT),
-                    LLMMessage("user", build_user_payload(request)),
-                ],
+                messages=extraction_messages(request, services.image_inputs),
                 response_model=InquiryExtraction,
                 response_schema=extraction_schema(
                     [system.code for system in request.systems],
@@ -305,6 +432,8 @@ def _assemble(
     guide_first: bool = False,
     knowledge_empty: bool = False,
     previous: ProblemProposal | None = None,
+    selected_system_id: str | None = None,
+    image_fields: Sequence[ImageFieldHint] = (),
 ) -> tuple[ProblemProposal, QuestionProposal | None]:
     """한 문제의 추출 결과를 제안으로 조립한다. 서버가 확정한 값은 모델이 바꾸지 못한다.
 
@@ -320,7 +449,7 @@ def _assemble(
         intent = extracted.intent
         # 처리 유형은 의도별 정책 표가 정한다. 모델이 정하지 않는다.
         processing_type = policy_for(intent).processing_type
-        system_id = system_ids.get(extracted.systemCode or "")
+        system_id = selected_system_id or system_ids.get(extracted.systemCode or "")
 
     if previous is not None and system_id is None:
         system_id = previous.reportedSystemCandidateId
@@ -367,16 +496,44 @@ def _assemble(
         unknowns=unknowns,
         details=details,
     )
+    # 업무 필수 정보 판단은 원문 값만 사용한다. 판독된 화면 항목은 질문에서만 생략한다.
+    asking = text_gap_question(
+        plan_next(
+            intent,
+            {**readable_fields(image_fields), **known},
+            system_known=system_id is not None,
+            system_names=system_names,
+            question_count=original.questionCount if original is not None else 0,
+            asked=original.askedFields if original is not None else (),
+            unknown=declared_unknown,
+            guide_first=guide_first,
+            handoff=knowledge_empty and is_guide_type(processing_type),
+        ),
+        image_fields,
+    )
     question = None
-    if plan.action == "ASK":
+    if asking.action == "ASK":
         asked = original.questionCount if original is not None else 0
         question = QuestionProposal(
             problemRef=ref,
             bundleRef=f"inquiry-{ref.replace(':', '-')}-{asked + 1}",
-            text=plan.text,
-            requestedFields=list(plan.fields),
+            text=asking.text,
+            requestedFields=list(asking.fields),
         )
     return problem, question
+
+
+def _image_keywords(raw, observations, ref, text_keywords) -> list[ImageKeyword]:
+    kept: list[ImageKeyword] = []
+    seen = {value.casefold() for value in text_keywords}
+    for item in observations:
+        if item.problemRef != ref:
+            continue
+        for keyword in normalize_keywords(raw, [" ".join(item.text.split()).casefold()]):
+            if keyword.casefold() not in seen and len(kept) + len(text_keywords) < MAX_KEYWORDS:
+                kept.append(ImageKeyword(keyword=keyword, observationRef=item.observationRef))
+                seen.add(keyword.casefold())
+    return kept
 
 
 def _carry_facts(
@@ -401,6 +558,7 @@ def _already_covered(fact: EvidenceStatement, carried: Sequence[EvidenceStatemen
             existing_label == label
             and existing.sourceMessageIds == fact.sourceMessageIds
             and existing.knowledgeEvidenceIds == fact.knowledgeEvidenceIds
+            and existing.sourceImageObservationIds == fact.sourceImageObservationIds
             and quote.strip() in existing_quote
         ):
             return True

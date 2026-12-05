@@ -160,6 +160,13 @@ def _content(value: str) -> str:
     return value
 
 
+def _message_content(value: str) -> str:
+    """빈 USER 본문의 첨부 조건은 InputMessage 전체 검증에서 확인한다."""
+    if "\x00" in value:
+        raise ValueError("메시지 본문에는 NUL을 포함할 수 없습니다")
+    return value if value == "" else _content(value)
+
+
 def _time(value: str) -> str:
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z", value):
         raise ValueError("시각은 UTC RFC 3339 Z 형식이어야 합니다")
@@ -178,6 +185,7 @@ def _problem_ref(value: str) -> str:
 
 WireText = Annotated[StrictStr, AfterValidator(_text)]
 WireContent = Annotated[StrictStr, AfterValidator(_content)]
+WireMessageContent = Annotated[StrictStr, AfterValidator(_message_content)]
 WireTime = Annotated[StrictStr, AfterValidator(_time)]
 ProblemRef = Annotated[StrictStr, AfterValidator(_problem_ref)]
 Version = Annotated[StrictInt, Field(gt=0, le=2_147_483_647)]
@@ -234,20 +242,92 @@ class SupportedSystem(WireModel):
     features: list[SystemFeature]
 
 
+class InputImageRef(WireModel):
+    attachmentId: WireUuid
+    digest: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")]
+    analysisProblemIds: list[WireUuid] = Field(
+        default_factory=list, max_length=100, exclude_if=lambda value: not value
+    )
+
+    @model_validator(mode="after")
+    def validate_analysis_problems(self) -> "InputImageRef":
+        if len(self.analysisProblemIds) != len(set(self.analysisProblemIds)):
+            raise ValueError("이미지 분석 대상이 중복됐습니다")
+        return self
+
+
+class InputTextSpan(WireModel):
+    start: Annotated[StrictInt, Field(ge=0)]
+    end: Version
+
+
+class InputProblemSpans(WireModel):
+    problemId: WireUuid
+    spans: list[InputTextSpan] = Field(min_length=1, max_length=20)
+
+
 class InputMessage(WireModel):
     id: WireUuid
     revision: Version
     sequenceNo: Version
     sender: Literal["USER", "AI"]
-    content: WireContent
+    content: WireMessageContent
     problemIds: list[WireUuid]
     createdAt: WireTime
+    reportedSystemId: WireUuid | None = Field(default=None, exclude_if=lambda value: value is None)
+    imageAttachments: list[InputImageRef] = Field(
+        default_factory=list, max_length=5, exclude_if=lambda value: not value
+    )
+    problemSpans: list[InputProblemSpans] = Field(
+        default_factory=list, max_length=100, exclude_if=lambda value: not value
+    )
+
+    @model_validator(mode="after")
+    def validate_image_attachments(self) -> "InputMessage":
+        if self.reportedSystemId is not None and (self.sender != "USER" or self.revision != 1):
+            raise ValueError("보고 시스템 선택은 최초 사용자 메시지 차수에만 허용합니다")
+        ids = [item.attachmentId for item in self.imageAttachments]
+        if (ids and self.sender != "USER") or len(ids) != len(set(ids)):
+            raise ValueError("이미지 첨부는 중복 없는 사용자 메시지에만 허용합니다")
+        if self.content == "" and (self.sender != "USER" or not ids):
+            raise ValueError("빈 본문은 이미지가 첨부된 사용자 메시지에만 허용합니다")
+        seen = set()
+        for group in self.problemSpans:
+            if (
+                self.sender != "USER"
+                or group.problemId not in self.problemIds
+                or group.problemId in seen
+            ):
+                raise ValueError("문제별 원문 구간이 사용자 메시지의 현재 연결과 다릅니다")
+            seen.add(group.problemId)
+            previous = -1
+            for span in group.spans:
+                if not 0 <= span.start < span.end <= len(self.content) or span.start < previous:
+                    raise ValueError("문제별 원문 구간의 순서·범위가 올바르지 않습니다")
+                previous = span.end
+        return self
 
 
 class EvidenceStatement(WireModel):
     text: WireText
     sourceMessageIds: list[WireUuid]
     knowledgeEvidenceIds: list[WireUuid]
+    sourceImageObservationIds: list[WireUuid] = Field(
+        default_factory=list, max_length=15, exclude_if=lambda value: not value
+    )
+
+
+class InputImageObservation(WireModel):
+    """Spring이 현재 권한·출처·확인 상태를 검사한 저장 관찰. 모델 출력으로 만들지 않는다."""
+
+    observationId: WireUuid
+    observationRevision: Version
+    attachmentId: WireUuid
+    messageId: WireUuid
+    messageRevision: Version
+    problemId: WireUuid
+    text: Annotated[WireMessageContent, Field(min_length=1, max_length=400)]
+    state: Literal["UNCONFIRMED", "CONFIRMED", "INCORRECT", "UNKNOWN"]
 
 
 class AcceptanceCriterion(WireModel):
@@ -307,7 +387,9 @@ class StandardRequestBody(WireModel):
     @model_validator(mode="after")
     def validate_sources(self) -> "StandardRequestBody":
         if any(
-            not fact.sourceMessageIds and not fact.knowledgeEvidenceIds
+            not (
+                fact.sourceMessageIds or fact.knowledgeEvidenceIds or fact.sourceImageObservationIds
+            )
             for fact in self.confirmedFacts
         ):
             raise ValueError("확인 사실에는 출처가 필요합니다")
@@ -468,9 +550,65 @@ class AiRunRequest(WireModel):
     workRecord: WorkRecordContext | None
     expiresAt: WireTime
     limits: ExecutionLimits
+    imageObservationContext: list[InputImageObservation] = Field(
+        default_factory=list, max_length=15, exclude_if=lambda value: not value
+    )
+    publicationPolicy: Literal["CONFIRMED_IMAGE_V1"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_kind_fields(self) -> "AiRunRequest":
+        image_ids = [
+            image.attachmentId for message in self.messages for image in message.imageAttachments
+        ]
+        if len(image_ids) > 5 or len(image_ids) != len(set(image_ids)):
+            raise ValueError("실행의 이미지 첨부 수 또는 식별자가 올바르지 않습니다")
+        if self.kind != "INQUIRY_ANALYSIS" and image_ids:
+            raise ValueError("사례 초안에는 이미지 첨부를 허용하지 않습니다")
+        known_problems = {problem.id for problem in self.problems}
+        targets = set(self.problemIds)
+        observations = {item.observationId: item for item in self.imageObservationContext}
+        if len(observations) != len(self.imageObservationContext):
+            raise ValueError("저장 이미지 관찰 ID가 중복됐습니다")
+        messages = {message.id: message for message in self.messages}
+        for item in observations.values():
+            source = messages.get(item.messageId)
+            if (
+                item.problemId not in known_problems
+                or (source is None and self.kind != "CASE_DRAFT")
+                or (
+                    source is not None
+                    and (source.sender != "USER" or source.revision != item.messageRevision)
+                )
+                or (
+                    self.kind == "CASE_DRAFT"
+                    and self.workRecord is not None
+                    and item.problemId != self.workRecord.problemId
+                )
+            ):
+                raise ValueError("저장 이미지 관찰의 문제·메시지·revision이 실행 입력과 다릅니다")
+        for problem in self.problems:
+            if problem.standardRequest is None:
+                continue
+            for fact in [
+                *problem.standardRequest.confirmedFacts,
+                *problem.standardRequest.assumptions,
+            ]:
+                for source_id in fact.sourceImageObservationIds:
+                    observation = observations.get(source_id)
+                    if (
+                        observation is None
+                        or observation.problemId != problem.id
+                        or observation.state != "CONFIRMED"
+                        or observation.text != fact.text
+                    ):
+                        raise ValueError("기존 요청의 이미지 확인 사실 출처가 유효하지 않습니다")
+        for message in self.messages:
+            for image in message.imageAttachments:
+                selected = set(image.analysisProblemIds)
+                if not selected <= known_problems or (targets and not selected <= targets):
+                    raise ValueError("이미지 분석 대상이 실행의 문제 범위를 벗어났습니다")
         if self.kind == "INQUIRY_ANALYSIS":
             if self.answerMessageId is None or self.workRecord is not None:
                 raise ValueError("상담 실행의 답변 ID 또는 처리 기록이 올바르지 않습니다")
@@ -520,7 +658,12 @@ class ProblemProposal(WireModel):
 
     @model_validator(mode="after")
     def validate_sources(self) -> "ProblemProposal":
-        if any(not fact.sourceMessageIds and not fact.knowledgeEvidenceIds for fact in self.facts):
+        if any(
+            not (
+                fact.sourceMessageIds or fact.knowledgeEvidenceIds or fact.sourceImageObservationIds
+            )
+            for fact in self.facts
+        ):
             raise ValueError("확인 사실에는 출처가 필요합니다")
         return self
 
@@ -563,6 +706,9 @@ class CaseProposal(WireModel):
     appliesToSystemVersion: SystemVersion | None
     accessScope: AccessScope | None
     sourceMessageIds: list[WireUuid]
+    sourceImageObservationIds: list[WireUuid] = Field(
+        default_factory=list, max_length=15, exclude_if=lambda value: not value
+    )
     entityLinks: list[EntityLink]
     problemStatement: WireText | None
 
@@ -583,6 +729,7 @@ class CaseProposal(WireModel):
             or self.appliesToSystemVersion is not None
             or self.limitations
             or self.sourceMessageIds
+            or self.sourceImageObservationIds
             or self.entityLinks
         ):
             raise ValueError("재사용하지 않는 사례에는 본문이나 출처를 포함할 수 없습니다")
@@ -633,6 +780,16 @@ class TicketExecution(WireModel):
     errorCode: WireText | None
 
 
+class ImageObservationProposal(WireModel):
+    observationRef: Annotated[StrictStr, Field(pattern=r"^[A-Za-z0-9-]{1,64}$")]
+    attachmentId: WireUuid
+    messageId: WireUuid
+    messageRevision: Version
+    problemRef: ProblemRef
+    text: Annotated[WireContent, Field(max_length=400)]
+    questionRef: WireText | None
+
+
 class AiResult(WireModel):
     contractVersion: Literal["hops-system-1"]
     runId: WireUuid
@@ -652,9 +809,55 @@ class AiResult(WireModel):
     requiresFollowUp: StrictBool = False
     # 이전 생산자의 제안 전용 결과를 읽을 수 있는 가산 필드. 신규 출력에는 항상 포함한다.
     ticketCreationResults: list[TicketExecution] = Field(default_factory=list)
+    # 이미지가 없는 기존 결과의 직렬화와 해시는 그대로 유지한다.
+    imageObservations: list[ImageObservationProposal] = Field(
+        default_factory=list, max_length=15, exclude_if=lambda value: not value
+    )
+
+    def validate_image_observations_for(self, request: AiRunRequest) -> None:
+        """결과의 이미지 출처를 해당 실행의 고정된 입력과 대조한다."""
+        if (self.runId, self.inquiryId, self.inquiryVersion, self.kind) != (
+            request.runId,
+            request.inquiryId,
+            request.inquiryVersion,
+            request.kind,
+        ):
+            raise ValueError("이미지 관찰의 실행 문맥이 일치하지 않습니다")
+        sources = {
+            image.attachmentId: (message.id, message.revision, set(image.analysisProblemIds))
+            for message in request.messages
+            for image in message.imageAttachments
+        }
+        problems = {item.id for item in request.problems} | {
+            item.problemRef for item in self.problemProposals if item.problemRef.startswith("new:")
+        }
+        for item in self.imageObservations:
+            source = sources.get(item.attachmentId)
+            if source is None or source[:2] != (item.messageId, item.messageRevision):
+                raise ValueError("이미지 관찰의 출처가 실행 입력과 일치하지 않습니다")
+            if source[2] and item.problemRef not in source[2]:
+                raise ValueError("이미지 관찰이 선택한 분석 대상과 일치하지 않습니다")
+            if item.problemRef not in problems:
+                raise ValueError("이미지 관찰의 문제가 실행 입력 또는 결과에 없습니다")
 
     @model_validator(mode="after")
     def validate_result(self) -> "AiResult":
+        observation_refs = [item.observationRef for item in self.imageObservations]
+        if len(observation_refs) != len(set(observation_refs)) or any(
+            sum(item.attachmentId == image.attachmentId for item in self.imageObservations) > 3
+            for image in self.imageObservations
+        ):
+            raise ValueError("이미지 관찰 참조 또는 개수가 올바르지 않습니다")
+        if self.imageObservations and (
+            self.kind != "INQUIRY_ANALYSIS" or self.status != "SUCCEEDED"
+        ):
+            raise ValueError("이미지 관찰은 성공한 상담 결과에서만 허용합니다")
+        questions = {(question.problemRef, question.bundleRef) for question in self.questions}
+        if any(
+            item.questionRef is not None and (item.problemRef, item.questionRef) not in questions
+            for item in self.imageObservations
+        ):
+            raise ValueError("이미지 관찰의 확인 질문이 같은 문제의 질문과 일치하지 않습니다")
         if self.requiresFollowUp and (
             self.kind != "INQUIRY_ANALYSIS" or self.status != "SUCCEEDED"
         ):

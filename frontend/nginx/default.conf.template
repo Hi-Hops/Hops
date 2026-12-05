@@ -1,3 +1,8 @@
+# Nginx가 직접 거부한 요청에도 API 계약의 UUID 형식 추적 번호를 제공한다.
+map $request_id $hops_image_request_id {
+    "~^(?<hops_image_id1>[0-9a-f]{8})(?<hops_image_id2>[0-9a-f]{4})(?<hops_image_id3>[0-9a-f]{4})(?<hops_image_id4>[0-9a-f]{4})(?<hops_image_id5>[0-9a-f]{12})$" "${hops_image_id1}-${hops_image_id2}-${hops_image_id3}-${hops_image_id4}-${hops_image_id5}";
+}
+
 server {
     listen 80;
     server_name ${HOPS_PUBLIC_HOST};
@@ -38,6 +43,27 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # 5 MiB PNG의 base64·JSON 본문을 수용한다. Spring의 전체 요청 상한과 같은 7 MiB다.
+    location = /api/v2/image-attachments {
+        client_max_body_size 7m;
+        error_page 413 = @image_upload_too_large;
+        proxy_request_buffering on;
+        proxy_intercept_errors off;
+        proxy_pass http://hops-spring:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location @image_upload_too_large {
+        default_type application/json;
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Request-Id $hops_image_request_id always;
+        return 413 '{"code":"PAYLOAD_TOO_LARGE","message":"요청 크기가 허용 범위를 벗어났습니다.","requestId":"$hops_image_request_id","retryable":false,"fieldErrors":[]}';
     }
 
     location /api/v2/ {

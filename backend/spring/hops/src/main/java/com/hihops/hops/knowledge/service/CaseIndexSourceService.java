@@ -31,7 +31,7 @@ public class CaseIndexSourceService {
     private final KnowledgeDocumentVersionRepository versions;
 
     public CaseIndexSource find(UUID caseId, int caseVersion) {
-        ResolvedCase resolved = cases.findById(caseId)
+        ResolvedCase resolved = cases.findActiveDetail(caseId)
                 .filter(c -> c.getCaseStatus() == CaseStatus.APPROVED && c.getDeletedAt() == null
                         && c.getVersionNo() == caseVersion)
                 .filter(c -> Arrays.stream(IndexStore.values()).anyMatch(store -> c.indexStatus(store).isOpen()))

@@ -24,6 +24,20 @@ HTTP는 인증서 갱신 경로를 제외하고 HTTPS로 전환한다. HTTPS의 
 
 첫 전환 때 EC2의 기존 `hops-deploy/nginx/https.conf` 파일은 삭제하거나 덮어쓰지 않는다. 새 이미지가 만들어질 때까지 기존 배포는 그 파일을 사용한다. 새 배포에서는 이미지의 템플릿을 검사한 뒤 이전 컨테이너를 보존하면서 교체한다. 실패하면 기존 컨테이너와 기존에 연결된 설정의 복원을 시도한다. 새 이미지에서는 EC2의 수동 설정을 읽지 않으므로 설정 변경은 저장소에서 리뷰한 뒤 배포한다. 새 EC2에도 네트워크, 서비스 env와 유효한 인증서 볼륨은 별도 준비해야 한다.
 
+## 이미지 첨부를 활성화하는 환경
+
+이미지 기능은 기본 비활성이다. Spring·AI의 런타임 설정과 프론트 빌드 설정을 각각 준비한다. 프론트 이미지에 EC2의 env 파일을 주입하는 것만으로는 Vite 빌드 값을 변경할 수 없다.
+
+1. 이미지 SQL 미적용 V28 업무 DB에 통합본 V29~V32를 별도로 적용하고 [마이그레이션 경계](#마이그레이션-경계)의 이력·권한·tree를 확인한다. 통합 전 이미지 SQL을 적용한 로컬 DB의 전환은 [Spring 실행 안내](../../backend/spring/hops/README.md#로컬-이미지-db-migration)를 따른다.
+2. Spring env에 `HOPS_IMAGEATTACHMENTS_ENABLED=true`, `HOPS_IMAGEATTACHMENTS_MESSAGELINKENABLED=true`와 선택한 저장 방식의 버킷/권한/연결 설정을 준비한다. SDK·Presigned 구성은 [저장소 연결 안내](../../docs/PRESIGNED_IMAGE_STORAGE.md)를 따른다. 주기 정리는 객체 삭제 권한과 보존 정책을 확인한 뒤 `HOPS_IMAGEATTACHMENTS_CLEANUPENABLED=true`로 켠다.
+3. AI env의 `HOPS_AI_IMAGE_INPUTS_ENABLED=true`와 `HOPS_AI_IMAGE_MODELS` 허용 목록을 실제 사용 모델에 맞춘다. 서비스 인증과 OpenAI 키는 서버에서 관리한다.
+4. GitHub 저장소 변수 `HOPS_CHAT_IMAGE_ATTACHMENTS_ENABLED=true`를 명시하면 배포 빌드가 `VITE_CHAT_IMAGE_ATTACHMENTS=true`를 전달한다. 미설정 기본값은 `false`이며 `true`/`false` 외의 값은 배포 사전 검사와 Docker 빌드에서 거부한다. 변경 후 이미지를 다시 빌드해야 하며 브라우저 플래그만으로 서버 기능이 활성화되지는 않는다.
+5. HTTPS 경로에서 이미지 단독/텍스트 혼합 전송, 가림 결과와 현재 담당자 조회, 초과 요청의 413 응답을 실제 서비스로 확인한다. CI의 전송 대역 검사를 실제 Spring·S3·모델 E2E 결과로 대신하지 않는다.
+
+이미지로 만든 티켓의 추천 해결 자료도 확인하려면 [검색 배포 준비](#p0-검색을-배포하는-환경)를 함께 적용한다. AI의 모델 키와 Spring의 검색 임베딩 키는 별도 설정이며, 승인 지식의 실제 색인이 필요하다. 이미지 저장·가림 성공만으로 검색 준비가 완료됐다고 판단하지 않는다.
+
+Nginx는 정확한 `/api/v2/image-attachments` 경로만 전체 요청 본문 **7 MiB**를 허용한다. 이는 5 MiB PNG의 base64·JSON 본문을 수용하며 Spring 업로드 컨트롤러의 상한과 같다. 다른 API의 크기 제한은 넓히지 않는다. Nginx가 초과 요청을 거부하면 `PAYLOAD_TOO_LARGE`·UUID 형식 `requestId`·`retryable=false`·빈 `fieldErrors`를 가진 JSON과 `X-Request-Id`, `Cache-Control: no-store`를 반환한다. Spring이 직접 반환한 오류 본문은 보존한다. 템플릿은 기존과 같이 `NGINX_ENVSUBST_FILTER=^HOPS_PUBLIC_HOST$`로 렌더링해 Nginx 요청 변수를 보존한다. 지시어 동작은 [Nginx 공식 문서](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_max_body_size)를 따른다.
+
 ## 마이그레이션 경계
 
 배포는 DB 마이그레이션을 실행하거나 되돌리지 않는다. EC2의 `/var/lib/hops-deploy/spring-migrations.tree`, `ai-migrations.tree`에 검증된 Git tree ID가 있어야 하며, 배포 대상 커밋의 해당 디렉터리 tree가 다르면 컨테이너를 변경하기 전에 실패한다. 새 마이그레이션은 DB 백업·호환성·기존 앱과의 순서·앱 계정 권한을 검토한 뒤 별도 절차로 적용하고 실제 결과를 확인한 후에만 기준을 갱신한다. 마이그레이션만 포함된 변경도 이 확인 전에는 자동 배포되지 않는다.
@@ -49,9 +63,23 @@ EC2의 Spring 컨테이너는 Flyway를 실행하지 않는다(`SPRING_FLYWAY_EN
 1. DB를 백업하고, 새 마이그레이션이 현재 실행 중인 이미지와 함께 동작하는지(컬럼 삭제·이름 변경 여부) 확인한다.
 2. Flyway CLI는 앱과 같은 버전을 쓴다. 앱 버전은 `backend/spring/hops`에서 `./gradlew dependencyInsight --dependency org.flywaydb:flyway-core --configuration runtimeClasspath`로 확인한다(현재 12.4.0).
 3. 대상 위치는 `db/migration`만 지정한다. `db/seed`는 로컬 가상 데이터라 개발 서버 DB에 넣지 않는다.
-4. 앱이 쓰는 DB 계정으로 적용한다. 다른 계정으로 적용했다면 새 테이블·시퀀스의 소유자와 앱 계정 권한을 확인하고 필요한 권한을 부여한다.
+4. 환경에서 정한 마이그레이션 계정으로 적용한다. 앱 실행 계정을 분리한 환경에서는 새 객체의 소유자와 앱 권한을 확인한다. V29~V32는 아래 이미지 권한 적용 절차를 따른다.
 5. `flyway_schema_history`에서 새 버전이 `success`인지 확인한 뒤, 적용한 커밋으로 위 명령을 실행해 `spring-migrations.tree`를 갱신한다.
 6. 실패했던 이전 배포 run이 아니라 **기준을 갱신한 커밋의 배포 run(보통 최신 develop)** 을 다시 실행한다. 다른 커밋의 run은 tree가 달라 다시 실패한다.
+
+### 이미지 객체의 Spring 실행 권한
+
+마이그레이션 계정과 앱 실행 계정이 다르고 기본 권한 부여가 설정되지 않았다면, V29~V32만 적용해도 앱은 신규 객체를 사용할 수 없다. 신규 객체 소유자 또는 권한을 부여할 수 있는 계정으로 [`sql/image-app-privileges.sql`](sql/image-app-privileges.sql)을 별도 실행한다. 이 SQL은 스키마 버전을 추가하지 않으며 자동 배포에서 실행하지 않는다.
+
+아래는 DB 접속과 비밀번호를 승인된 환경 설정으로 준비한 뒤 실행하는 예다. `expected_db`는 실제 업무 DB명, `app_role`은 Spring 실행 계정으로 지정한다. 비밀번호를 명령 인자나 로그에 넣지 않는다.
+
+```bash
+psql -X -v expected_db=hops -v app_role=hops_spring_app -f deploy/ec2/sql/image-app-privileges.sql
+```
+
+스크립트는 대상 DB와 계정 존재를 확인하고 신규 테이블 9개·뷰 1개·함수 7개의 필요한 권한을 한 거래로 부여한다. 이력은 조회·추가, 현재 관계 교체는 조회·추가·삭제, 상태 관리 테이블은 조회·추가·수정을 허용한다. 결합 뷰의 행 잠금 조회에는 UPDATE도 부여한다. 실패하면 해당 거래를 되돌리며 이미 성공한 Flyway 버전을 되돌리는 작업은 하지 않는다. 기존 객체·PUBLIC 권한·기본 권한 정책은 변경하지 않는다.
+
+적용 뒤 앱 실행 계정의 이미지 조회와 필요한 DML 권한, 함수 실행 권한을 확인한다. V32의 `standard_request.publication_snapshot`에는 기존 테이블의 열 접근 권한이 적용되므로 기존 INSERT·UPDATE 권한도 확인한다. DB 마이그레이션·앱 권한·검증을 모두 마친 뒤 `spring-migrations.tree`를 갱신한다.
 
 ## P0 검색을 배포하는 환경
 
@@ -99,11 +127,23 @@ ECR 저장소 생성, IAM 역할·정책, SSM 문서와 GitHub 설정은 이 파
 | `HOPS_EC2_INSTANCE_ID` | 대상 EC2 인스턴스 ID |
 | `HOPS_PUBLIC_ORIGIN` | 브라우저가 접근하는 HTTPS origin. Spring 허용 origin과 일치해야 한다. |
 | `HOPS_AUTO_DEPLOY_ENABLED` | 모든 준비와 팀 리뷰 후 `true`로 설정해야 자동 배포 실행 |
+| `HOPS_CHAT_IMAGE_ATTACHMENTS_ENABLED` | 선택 사항. 프론트 이미지 첨부 빌드 값(`true`/`false`), 미설정 시 `false`. Spring·AI 설정과 함께 준비 |
 
-변수가 없거나 `HOPS_AUTO_DEPLOY_ENABLED`가 `true`가 아니면 배포 작업을 실행하지 않는다. 준비 완료 후 테스트 PR과 develop push의 결과, ECR 이미지 digest, SSM 명령 및 실제 서비스 검증을 따로 확인한다. 첫 연결은 안전하게 실패·복구할 수 있는 시간에 수행한다.
+`HOPS_AUTO_DEPLOY_ENABLED`가 `true`가 아니면 배포 작업을 실행하지 않으며 필수 설정이 잘못되면 사전 검사에서 실패한다. 선택 변수인 이미지 플래그는 미설정 시 비활성으로 빌드한다. 준비 완료 후 테스트 PR과 develop push의 결과, ECR 이미지 digest, SSM 명령 및 실제 서비스 검증을 따로 확인한다. 첫 연결은 안전하게 실패·복구할 수 있는 시간에 수행한다.
 
 ## 검증과 복구
 
 CI는 격리된 PostgreSQL·Redis와 가상 자격 증명으로 실행한다. 배포 스크립트 회귀 검사는 모의 Docker·HTTP를 사용하므로 실제 AWS 통합 검증을 대신하지 않는다. 배포 이력·SSM 결과·실제 컨테이너 상태와 HTTPS 응답을 확인하고 실패하면 수동 조작 전 스크립트의 복원 결과와 기존 이미지를 확인한다.
+
+워크플로 구문 검사의 actionlint는 고정 릴리스를 `GH_TOKEN`을 사용하는 GitHub CLI로 내려받고 고정 SHA-256을 대조한다. 익명 GitHub API 다운로드의 HTTP 403으로 검사가 시작되지 못하는 경우를 피하며, 다운로드·해시·구문 검사 실패를 통과로 바꾸지 않는다. 로컬 다운로드·구문 검사 성공과 GitHub Actions에서 해당 커밋의 검사·배포 성공은 별도로 확인한다.
+
+배포 검사는 이미지 첨부를 켠 프론트 이미지를 로컬 빌드하고, 별도 Docker 네트워크·HTTP 대역·임시 인증서로 실제 Nginx의 HTTPS 업로드를 확인한다. 5 MiB base64 JSON·7 MiB 경계, Content-Length/청크 초과 요청의 업스트림 전달 차단, 413 JSON·추적 번호·헤더, 업스트림 오류 보존과 기존 라우팅을 검사한다. 아래 명령은 로컬 Docker와 OpenSSL이 필요하며 실제 AWS·DB·모델을 사용하지 않는다.
+
+```sh
+docker build -f frontend/Dockerfile.deploy --build-arg VITE_API_BASE_URL=https://example.test --build-arg VITE_CHAT_IMAGE_ATTACHMENTS=true -t hops-frontend:proxy-test frontend
+HOPS_FRONTEND_TEST_IMAGE=hops-frontend:proxy-test python3 -m unittest discover -s deploy/ec2/tests -p test_frontend_proxy.py -v
+```
+
+이 테스트는 자신이 생성한 임시 컨테이너·네트워크·인증서만 정리한다. 해당 환경 변수가 없으면 컨테이너 검사는 제외되며 배포 스크립트 대역 검사는 계속 실행된다.
 
 인증서와 API 토큰, DB 비밀번호는 SSM 파라미터나 워크플로 로그로 전달하지 않는다. CI가 외부 실제 모델을 호출하거나 PR에서 배포를 수행하지 않는다. 컨테이너에 사용되는 기존 비밀 파일과 DB는 EC2에 남으며, 이 안내는 AWS 리소스 삭제를 수행하지 않는다.

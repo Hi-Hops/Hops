@@ -1,8 +1,13 @@
 package com.hihops.hops.agent.internal;
 
+import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -14,14 +19,16 @@ import com.hihops.hops.agent.domain.AgentRun;
 import com.hihops.hops.agent.domain.RunStatus;
 import com.hihops.hops.agent.dto.AiRunRequest;
 import com.hihops.hops.agent.repository.AgentRunRepository;
+import com.hihops.hops.agent.service.ImageRunSafety;
 import com.hihops.hops.global.exception.BusinessException;
 import com.hihops.hops.global.exception.ErrorCode;
 import com.hihops.hops.inquiry.domain.Inquiry;
+import com.hihops.hops.inquiry.domain.SenderType;
 import com.hihops.hops.inquiry.repository.InquiryRepository;
+import com.hihops.hops.itsystem.service.ExplicitFeatureEvidence;
 
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -39,6 +46,7 @@ public class TicketCreationService {
     private final TicketCreationValidator validator;
     private final EntityManager entities;
     private final Clock clock;
+    private final ImageRunSafety imageSafety;
 
     @Transactional
     public TicketCreationResult create(UUID runId, TicketCreationCommand command) {
@@ -50,6 +58,7 @@ public class TicketCreationService {
             return result(ctx, previous);
         }
         writable(ctx, command.inquiryVersion());
+        if (!ImagePublicationBoundary.required(ctx.input())) imageSafety.requireTextOnly(ctx.run());
         validator.validate(command, ctx.input(), ctx.inquiry().getRequester());
         checkBudget(ctx);
         UUID problemId = problem(ctx, command);
@@ -81,12 +90,13 @@ public class TicketCreationService {
         // 결과 유실 뒤 같은 expectedAttempt 재전달은 읽기로 취급한다.
         if (command.expectedAttempt() < saved.attempt() || "STORED".equals(previous.outcome())) return previous;
         writable(ctx, command.inquiryVersion());
+        if (!ImagePublicationBoundary.required(ctx.input())) imageSafety.requireTextOnly(ctx.run());
         if (!previous.retryable()) throw new BusinessException(ErrorCode.INVALID_STATE);
         checkBudget(ctx);
         var original = mapper.readValue(saved.body(), TicketCreationCommand.class);
         validator.validate(original, ctx.input(), ctx.inquiry().getRequester());
         jdbc.update("UPDATE agent_ticket_request SET attempt=attempt+1, updated_at=? WHERE run_id=? AND problem_ref=?",
-                java.sql.Timestamp.from(clock.instant()), runId, ref);
+                Timestamp.from(clock.instant()), runId, ref);
         var next = receipt(runId, ref);
         attempt(ctx, next, original);
         return result(ctx, next);
@@ -173,18 +183,18 @@ public class TicketCreationService {
         }
         var s = command.proposal().standardRequestSnapshot();
         UUID feature = ctx.input().problems().stream().filter(it -> it.id().toString().equals(p.problemRef()))
-                .map(it -> it.reportedFeatureId()).filter(java.util.Objects::nonNull).findFirst().orElse(null);
+                .map(it -> it.reportedFeatureId()).filter(Objects::nonNull).findFirst().orElse(null);
         if (feature == null) {
             var reported = ctx.input().systems().stream().filter(system -> system.id().equals(p.reportedSystemCandidateId())).findFirst();
             var catalog = reported.stream().flatMap(system -> system.features().stream()).toList();
-            var sources = new java.util.HashMap<UUID, List<String>>();
+            var sources = new HashMap<UUID, List<String>>();
             for (var link : command.messageLinks()) {
                 ctx.input().messages().stream().filter(m -> m.id().equals(link.messageId())
-                        && m.sender() == com.hihops.hops.inquiry.domain.SenderType.USER).findFirst().ifPresent(m ->
+                        && m.sender() == SenderType.USER).findFirst().ifPresent(m ->
                     sources.put(m.id(), link.spans().stream().map(span -> m.content().substring(
                             m.content().offsetByCodePoints(0, span.start()), m.content().offsetByCodePoints(0, span.end()))).toList()));
             }
-            var explicit = com.hihops.hops.itsystem.service.ExplicitFeatureEvidence.resolve(catalog, p.facts(), sources,
+            var explicit = ExplicitFeatureEvidence.resolve(catalog, p.facts(), sources,
                     reported.map(system -> system.name()).orElse(null));
             if (explicit != null) feature = explicit.id();
         }
@@ -193,12 +203,13 @@ public class TicketCreationService {
         jdbc.queryForObject("""
                 INSERT INTO standard_request(inquiry_problem_id,inquiry_version,agent_run_id,intent,work_type,
                     reported_system_id,reported_feature_id,responsible_system_id,summary,system_candidates,confirmed_facts,assumptions,
-                    missing_items,type_detail,related_knowledge)
-                VALUES (?,?,?,?,?,?,?,?,?,?::jsonb,?::jsonb,?::jsonb,?::jsonb,?::jsonb,?::jsonb) RETURNING id
+                    missing_items,type_detail,related_knowledge,publication_snapshot)
+                VALUES (?,?,?,?,?,?,?,?,?,?::jsonb,?::jsonb,?::jsonb,?::jsonb,?::jsonb,?::jsonb,?::jsonb) RETURNING id
                 """, UUID.class, id, command.inquiryVersion(), ctx.run().getId(), p.intent().name(), p.processingType().name(),
                 p.reportedSystemCandidateId(), feature, command.proposal().responsibleSystemCandidateId(), p.summary(),
-                json(List.of(java.util.Map.of("systemId", s.responsibleSystemCandidateId(), "evidenceIds", responsibilityIds(command)))),
-                json(p.facts()), json(p.assumptions()), json(p.unknowns()), json(p.details()), json(s.knowledge()));
+                json(List.of(Map.of("systemId", s.responsibleSystemCandidateId(), "evidenceIds", responsibilityIds(command)))),
+                json(p.facts()), json(p.assumptions()), json(p.unknowns()), json(p.details()), json(s.knowledge()),
+                ImagePublicationBoundary.required(ctx.input()) ? json(s) : null);
         linkMessages(ctx, id, command);
         return id;
     }
@@ -228,7 +239,7 @@ public class TicketCreationService {
                 """, UUID.class, system);
         if (owners.size() != 1) {
             jdbc.update("UPDATE inquiry_problem SET problem_status='TICKET_FAILED', creation_outcome='NOT_CREATED', creation_input_version=?, ticket_error_code='ASSIGNMENT_UNAVAILABLE', updated_at=? WHERE id=?",
-                    command.inquiryVersion(), java.sql.Timestamp.from(clock.instant()), receipt.problemId());
+                    command.inquiryVersion(), Timestamp.from(clock.instant()), receipt.problemId());
             ctx.inquiry().recordAnalysisResult();
             return;
         }
@@ -239,16 +250,16 @@ public class TicketCreationService {
                 INSERT INTO ticket(ticket_number,inquiry_id,inquiry_problem_id,standard_request_id,title,detail,work_type,
                     responsible_system_id,assignee_member_id) VALUES (?,?,?,?,?,?,?,?,?) RETURNING id
                 """, UUID.class, "T-%016d".formatted(number), ctx.inquiry().getId(), receipt.problemId(), standardRequest,
-                command.proposal().title(), command.problem().summary(), command.proposal().processingType().name(), system, owners.getFirst());
+                command.proposal().title(), command.proposal().standardRequestSnapshot().summary(), command.proposal().processingType().name(), system, owners.getFirst());
         jdbc.update("""
                 INSERT INTO ticket_assignment(ticket_id,it_system_id,assignee_member_id,source,reason,evidence,assigned_at)
                 VALUES (?,?,?,'AUTO','Ticket 에이전트 제안 검증 후 자동 배정',?::jsonb,?)
-                """, ticketId, system, owners.getFirst(), json(java.util.Map.of(
+                """, ticketId, system, owners.getFirst(), json(Map.of(
                         "messageIds", responsibilityIds(command).stream()
                                 .filter(validator.allowedMessages(ctx.input(), receipt.ref())::contains).toList(),
-                        "note", "책임 시스템 후보의 지식 근거와 적용 조건은 표준 요청서에 보존")), java.sql.Timestamp.from(clock.instant()));
+                        "note", "책임 시스템 후보의 지식 근거와 적용 조건은 표준 요청서에 보존")), Timestamp.from(clock.instant()));
         jdbc.update("UPDATE inquiry_problem SET problem_status='TICKET_CREATED', creation_outcome='STORED', creation_input_version=?, ticket_error_code=NULL, updated_at=? WHERE id=?",
-                command.inquiryVersion(), java.sql.Timestamp.from(clock.instant()), receipt.problemId());
+                command.inquiryVersion(), Timestamp.from(clock.instant()), receipt.problemId());
         ctx.inquiry().recordAnalysisResult();
     }
 
@@ -295,7 +306,7 @@ public class TicketCreationService {
 
     private String json(Object value) { return mapper.writeValueAsString(value); }
     private List<UUID> responsibilityIds(TicketCreationCommand command) {
-        var ids = new java.util.LinkedHashSet<>(command.proposal().evidenceIds());
+        var ids = new LinkedHashSet<>(command.proposal().evidenceIds());
         ids.addAll(command.proposal().standardRequestSnapshot().responsibilityEvidenceIds());
         return List.copyOf(ids);
     }
